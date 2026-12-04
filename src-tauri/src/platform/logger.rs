@@ -47,7 +47,8 @@ impl<W: std::io::Write> std::io::Write for RedactingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let input = String::from_utf8_lossy(buf);
         let redacted = redact_sensitive_values(&input);
-        self.inner.write(redacted.as_bytes())
+        self.inner.write_all(redacted.as_bytes())?;
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -65,30 +66,37 @@ impl<'a> MakeWriter<'a> for RedactingWriter<NonBlocking> {
     }
 }
 
-pub fn init_logger() {
-    let log_dir = paths::get_logs_dir();
-    let _ = fs::create_dir_all(&log_dir);
-
-    let file_appender = RollingFileAppender::builder()
+fn open_log_file(log_dir: &std::path::Path) -> Result<RollingFileAppender, Box<dyn std::error::Error>> {
+    fs::create_dir_all(log_dir)?;
+    Ok(RollingFileAppender::builder()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("launcher")
         .filename_suffix("log")
         .max_log_files(MAX_LOG_FILES)
-        .build(&log_dir)
-        .expect("Failed to create file appender");
+        .build(log_dir)?)
+}
 
-    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-    let _ = LOG_GUARD.set(guard);
+pub fn init_logger() {
+    let log_dir = paths::get_logs_dir();
+    let (file_writer, open_error) = match open_log_file(&log_dir) {
+        Ok(appender) => {
+            let (non_blocking, guard) = tracing_appender::non_blocking(appender);
+            let _ = LOG_GUARD.set(guard);
+            (Some(RedactingWriter { inner: non_blocking }), None)
+        }
+        Err(error) => (None, Some(error)),
+    };
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let redacting_file_writer = RedactingWriter { inner: non_blocking };
-
-    let file_layer = fmt::layer()
-        .with_writer(redacting_file_writer)
-        .with_target(false)
-        .with_thread_ids(false)
-        .with_ansi(false);
+    let file_layer = file_writer.map(|writer| {
+        fmt::layer()
+            .with_writer(writer)
+            .with_target(false)
+            .with_thread_ids(false)
+            .with_ansi(false)
+            .with_filter(filter.clone())
+    });
 
     let stdout_layer = fmt::layer()
         .with_writer(std::io::stdout)
@@ -97,9 +105,13 @@ pub fn init_logger() {
         .with_ansi(true);
 
     tracing_subscriber::registry()
-        .with(file_layer.with_filter(filter.clone()))
+        .with(file_layer)
         .with(stdout_layer.with_filter(filter))
         .init();
 
-    tracing::info!("Logger initialized, log dir: {:?}", log_dir);
+    if let Some(error) = open_error {
+        tracing::warn!(path = %log_dir.display(), %error, "File logging is unavailable");
+    } else {
+        tracing::info!(path = %log_dir.display(), "Logger initialized");
+    }
 }
