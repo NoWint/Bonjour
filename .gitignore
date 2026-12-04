@@ -4,7 +4,7 @@ logs
 npm-debug.log*
 yarn-debug.log*
 
-# 3DGS model (66MB, regenerate via SHARP — see src/plugins/builtins/scene-menu/assets/README.md)
+# Local 3DGS model assets
 public/scene.ply
 public/scene_clean.ply
 public/scene_small.ply
@@ -18,8 +18,7 @@ dist-ssr
 *.local
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo
@@ -56,8 +55,6 @@ Thumbs.db
 Desktop.ini
 
 # Temp/check files from development
-vitest-output.txt
-vitest-result.json
 cargo-*.txt
 rustup-status.txt
 rust-targets.txt

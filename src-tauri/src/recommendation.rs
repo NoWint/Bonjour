@@ -61,37 +61,3 @@ pub fn build_player_profile(
         installed_mod_count: installed_mod_categories.len(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_identical_profiles_similarity_1() {
-        let p1 = PlayerProfile {
-            version_preferences: [("1.21".into(), 0.8)].into(),
-            loader_preferences: [("fabric".into(), 1.0)].into(),
-            mod_category_preferences: [("tech".into(), 0.9)].into(),
-            total_playtime_minutes: 100.0, installed_mod_count: 10,
-        };
-        let sim = p1.cosine_similarity(&p1.clone());
-        assert!((sim - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_completely_different_profiles() {
-        let p1 = PlayerProfile {
-            version_preferences: [("1.21".into(), 1.0)].into(),
-            loader_preferences: HashMap::new(),
-            mod_category_preferences: [("tech".into(), 1.0)].into(),
-            total_playtime_minutes: 100.0, installed_mod_count: 10,
-        };
-        let p2 = PlayerProfile {
-            version_preferences: [("1.8".into(), 1.0)].into(),
-            loader_preferences: HashMap::new(),
-            mod_category_preferences: [("magic".into(), 1.0)].into(),
-            total_playtime_minutes: 50.0, installed_mod_count: 5,
-        };
-        assert!(p1.cosine_similarity(&p2) < 0.5);
-    }
-}

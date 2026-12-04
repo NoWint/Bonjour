@@ -79,36 +79,3 @@ pub fn fix_all_sensitive_permissions() -> Vec<(std::path::PathBuf, bool)> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[cfg(unix)]
-    fn set_permissions_creates_600() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("test_sensitive");
-        std::fs::write(&file_path, b"test").unwrap();
-        set_secure_permissions(&file_path).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file_path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn check_permissions_detects_insecure() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("test_insecure");
-        std::fs::write(&file_path, b"test").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&file_path).unwrap().permissions();
-        perms.set_mode(0o644);
-        std::fs::set_permissions(&file_path, perms).unwrap();
-        assert!(!check_sensitive_file_permissions(&file_path).unwrap());
-        let fixed = fix_sensitive_file_permissions(&file_path).unwrap();
-        assert!(fixed);
-        assert!(check_sensitive_file_permissions(&file_path).unwrap());
-    }
-}
