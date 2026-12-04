@@ -1062,22 +1062,6 @@
   background: color-mix(in srgb, var(--color-error) 10%, transparent);
 }
 
-/* ---- Terracotta Multiplayer ---- */
-.mpSection {
-  flex-shrink: 0;
-}
-
-.mpSection__header {
-  margin-bottom: 10px;
-}
-
-.mpCard {
-  background: var(--color-panel);
-  border: 1px solid var(--color-border-mid);
-  padding: 14px;
-  clip-path: var(--clip-small);
-}
-
 /* ---- Playtime Dashboard ---- */
 .playtimeDashboard {
   border: 1px solid var(--color-panel-alt);

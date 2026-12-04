@@ -148,34 +148,12 @@ export default function LibraryPage() {
   };
 
   const updateItem = async (update: UpdateInfo) => {
-    if (!selectedId) return;
+    if (!selectedId || update.pinned || updatingAll || bulkUpdating) return;
     setUpdatingItems((prev) => new Set(prev).add(update.filename));
     try {
-      const versions = await api.getModVersions(update.slug);
-      if (versions.length === 0) throw new Error('No versions found');
-      const latest = versions[0];
-      const primaryFile =
-        latest.files.find((f) => !f.filename.includes('sources') && !f.filename.includes('javadoc')) || latest.files[0];
+      await api.updateInstalledContent(selectedId, update.filename, update.latest_version_id);
 
-      // Remove old file
-      try {
-        await api.removeInstalledMod(selectedId, update.filename);
-      } catch (e) {
-        logger.error('Failed to remove mod:', e);
-      }
-
-      // Download new version
-      await api.installContent(
-        primaryFile.url,
-        primaryFile.filename,
-        selectedId,
-        update.content_type,
-        primaryFile.hashes.sha1 || undefined,
-        update.slug,
-        latest.id,
-      );
-
-      addToast({ type: 'success', title: t('library.updated'), message: `${update.slug} -> ${latest.version_number}` });
+      addToast({ type: 'success', title: t('library.updated'), message: `${update.slug} → ${update.latest_version}` });
 
       // Refresh
       setUpdates((prev) => prev.filter((u) => u.filename !== update.filename));
@@ -192,46 +170,26 @@ export default function LibraryPage() {
   };
 
   const updateAll = async () => {
-    if (!selectedId || updates.length === 0) return;
+    const eligible = updates.filter((update) => !update.pinned);
+    if (!selectedId || eligible.length === 0 || updatingAll || bulkUpdating || updatingItems.size > 0) return;
     setUpdatingAll(true);
     const initial: Record<string, UpdateStatus> = {};
-    updates.forEach((u) => {
+    eligible.forEach((u) => {
       initial[u.filename] = 'pending';
     });
     setUpdateProgress(initial);
 
     let successCount = 0;
     let failCount = 0;
+    const updatedNames = new Set<string>();
 
-    for (let i = 0; i < updates.length; i++) {
-      const update = updates[i];
+    for (const update of eligible) {
       setUpdateProgress((prev) => ({ ...prev, [update.filename]: 'downloading' }));
 
       try {
-        const versions = await api.getModVersions(update.slug);
-        if (versions.length === 0) throw new Error('No versions found');
-        const latest = versions[0];
-        const primaryFile =
-          latest.files.find((f) => !f.filename.includes('sources') && !f.filename.includes('javadoc')) ||
-          latest.files[0];
-
-        try {
-          await api.removeInstalledMod(selectedId, update.filename);
-        } catch (e) {
-          /* ok if already removed */
-        }
-
-        await api.installContent(
-          primaryFile.url,
-          primaryFile.filename,
-          selectedId,
-          update.content_type,
-          primaryFile.hashes.sha1 || undefined,
-          update.slug,
-          latest.id,
-        );
-
+        await api.updateInstalledContent(selectedId, update.filename, update.latest_version_id);
         setUpdateProgress((prev) => ({ ...prev, [update.filename]: 'complete' }));
+        updatedNames.add(update.filename);
         successCount++;
       } catch (e: unknown) {
         setUpdateProgress((prev) => ({ ...prev, [update.filename]: 'failed' }));
@@ -240,7 +198,7 @@ export default function LibraryPage() {
       }
     }
 
-    setUpdates([]);
+    setUpdates((current) => current.filter((update) => !updatedNames.has(update.filename)));
     loadContent();
     setUpdatingAll(false);
 
@@ -260,14 +218,14 @@ export default function LibraryPage() {
   };
 
   const handleBulkUpdate = async () => {
-    if (!selectedId) return;
+    if (!selectedId || updatingAll || bulkUpdating || updatingItems.size > 0) return;
     setBulkUpdating(true);
     setBulkResult(null);
     try {
       const result = await api.bulkUpdateContent(selectedId);
       setBulkResult(result);
       loadContent();
-      setUpdates([]);
+      setUpdates(await api.checkContentUpdates(selectedId));
       if (result.failed === 0) {
         addToast({
           type: 'success',

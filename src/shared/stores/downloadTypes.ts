@@ -1,10 +1,12 @@
-export type DownloadStatus = 'pending' | 'downloading' | 'paused' | 'complete' | 'failed' | 'cancelled';
+export type DownloadStatus = 'pending' | 'downloading' | 'paused' | 'cancelling' | 'complete' | 'failed' | 'cancelled';
 
 export interface DownloadTask {
   id: string;
   title: string;
   filename: string;
   url?: string;
+  slug?: string;
+  instanceId?: string;
   status: DownloadStatus;
   progress?: number;
   speed?: number;

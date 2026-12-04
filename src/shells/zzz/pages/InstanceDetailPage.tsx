@@ -906,15 +906,6 @@ export default function InstanceDetailPage() {
     }
   };
 
-  const handleCleanTrash = async () => {
-    try {
-      const count = await api.cleanupTrash();
-      addToast({ type: 'success', title: t('instanceDetail.cleanTrash'), message: `${count} items` });
-    } catch (e: unknown) {
-      addToast({ type: 'error', title: t('instanceDetail.cleanTrash'), message: formatError(e) });
-    }
-  };
-
   const handleUpdateInstance = useCallback(
     async (updates: Partial<GameInstance>) => {
       if (!instance) return;
@@ -1131,8 +1122,6 @@ export default function InstanceDetailPage() {
                 showContextMenu(e as unknown as React.MouseEvent, [
                   { id: 'exportConfig', label: t('instanceDetail.exportConfig'), action: () => handleExportConfig() },
                   { id: 'importConfig', label: t('instanceDetail.importConfig'), action: () => handleImportConfig() },
-                  { id: 'sep1', label: '', separator: true, action: () => {} },
-                  { id: 'cleanTrash', label: t('instanceDetail.cleanTrash'), action: () => handleCleanTrash() },
                 ]);
               }}
             >

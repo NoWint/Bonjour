@@ -1,13 +1,10 @@
 import { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { api } from '../../shared/api';
 import { useAuth } from '../../shared/stores/authStore';
 import { useInstances } from '../../shared/stores/instanceStore';
 import { useI18n } from '../../shared/i18n';
 import { useAIAssistant } from '../../shared/stores/aiAssistantStore';
 import { useShortcutBindings } from '../../shared/hooks/useKeyboardShortcuts';
-import { logger } from '../../shared/utils/logger';
-import { useAllPlugins } from '../../app/hooks/useAllPlugins';
 import { useTheme } from '../../shared/stores/themeStore';
 import { Sidebar } from './components/layout';
 import { PageBreadcrumb } from './components/layout/PageBreadcrumb';
@@ -22,7 +19,6 @@ import LoginPage from './pages/LoginPage';
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
 const SearchPalette = lazy(() => import('./components/ui/SearchPalette').then(m => ({ default: m.SearchPalette })));
 const ChatPanel = lazy(() => import('./components/ai/ChatPanel').then(m => ({ default: m.ChatPanel })));
-const FriendsPanel = lazy(() => import('./components/social/FriendsPanel'));
 
 const PAGE_ID_TO_PATH: Record<string, string> = {
   home: '/home',
@@ -49,20 +45,12 @@ function ZZZAppShell() {
   const location = useLocation();
   const { homeMode, homeBackground } = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
-  const [socialOpen, setSocialOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const pluginSidebarItems = usePluginSidebarItems();
-  const allPlugins = useAllPlugins();
 
   // 极简主页模式：仅在 /home 路由下生效。
   // 保留侧边栏，主区域使用模糊背景 + 玩家皮肤模型，模仿 HMCL 默认主页。
   const isMinimalistHome = homeMode === 'minimalist' && location.pathname === '/home';
-
-  // 检测是否有非内置插件安装（用户主动安装的第三方插件）
-  // 仅当存在第三方插件时才显示 AI 助手/社交/好友面板（避免空壳功能困扰用户）
-  const hasThirdPartyPlugins = useMemo(() => {
-    return allPlugins.some((p) => !p.definition.id.startsWith('com.bonnext.'));
-  }, [allPlugins]);
 
   // 登录后检查是否需要显示新手引导
   useEffect(() => {
@@ -119,31 +107,7 @@ function ZZZAppShell() {
 
   useShortcutBindings({
     navigate: navigateTo,
-    launchInstance: async (instanceId: string) => {
-      const inst = instState.instances.find((i) => i.id === instanceId);
-      if (!inst || !authState.currentUser) return;
-      try {
-        await api.launchGame(
-          inst.version_id,
-          inst.version_url,
-          authState.currentUser.username,
-          authState.currentUser.uuid,
-          authState.currentUser.access_token,
-          inst.max_memory,
-          inst.min_memory,
-          inst.java_path || undefined,
-          inst.jvm_args || undefined,
-          inst.id,
-        );
-      } catch (e) {
-        logger.error('Quick launch failed:', e);
-      }
-    },
     setSearchOpen,
-    onRefresh: () => {
-      navigate('/versions');
-    },
-    instances: instState.instances,
     enabled: !!authState.currentUser,
   });
 
@@ -183,10 +147,8 @@ function ZZZAppShell() {
             navItems={navItems}
             username={authState.currentUser.username}
             accountType={authState.currentUser.access_token?.startsWith('offline_') ? 'OFFLINE' : 'MICROSOFT'}
-            playtimeHours={totalPlaytimeHours}
-            onAIToggle={hasThirdPartyPlugins ? toggleAIPanel : undefined}
-            onSocialToggle={hasThirdPartyPlugins ? () => setSocialOpen(!socialOpen) : undefined}
-            onSocialOpen={hasThirdPartyPlugins ? () => setSocialOpen(true) : undefined}
+            totalPlaytimeHours={totalPlaytimeHours}
+            onAIToggle={toggleAIPanel}
           />
           <main id="main-content" className="app-main app-main--minimalist-home">
             <ErrorBoundary>
@@ -200,10 +162,8 @@ function ZZZAppShell() {
             navItems={navItems}
             username={authState.currentUser.username}
             accountType={authState.currentUser.access_token?.startsWith('offline_') ? 'OFFLINE' : 'MICROSOFT'}
-            playtimeHours={totalPlaytimeHours}
-            onAIToggle={hasThirdPartyPlugins ? toggleAIPanel : undefined}
-            onSocialToggle={hasThirdPartyPlugins ? () => setSocialOpen(!socialOpen) : undefined}
-            onSocialOpen={hasThirdPartyPlugins ? () => setSocialOpen(true) : undefined}
+            totalPlaytimeHours={totalPlaytimeHours}
+            onAIToggle={toggleAIPanel}
           />
           <main id="main-content" className={`app-main ${state.isOpen ? 'app-main--ai-open' : ''}`}>
             <div className="decorative-rect decorative-rect--top-right" />
@@ -226,17 +186,9 @@ function ZZZAppShell() {
         />
       </Suspense>
 
-      {/* AI 助手与社交面板仅在安装了第三方插件时渲染（避免空壳功能） */}
-      {hasThirdPartyPlugins && (
-        <Suspense fallback={null}>
-          <ChatPanel />
-        </Suspense>
-      )}
-      {hasThirdPartyPlugins && (
-        <Suspense fallback={null}>
-          <FriendsPanel isOpen={socialOpen} onClose={() => setSocialOpen(false)} />
-        </Suspense>
-      )}
+      <Suspense fallback={null}>
+        <ChatPanel />
+      </Suspense>
       <UpdateNotification />
       <Suspense fallback={null}>
         <CommandPalette />

@@ -15,8 +15,7 @@ pub async fn scan_mod_file(
     if !file_path.exists() {
         return Err(format!("File does not exist: {}", path));
     }
-    let mut cache = cache.lock().await;
-    crate::mod_scanner::scanner::scan_file_with_db_cache(&file_path, &mut cache, &db)
+    crate::mod_scanner::scanner::scan_file_with_db_cache(&file_path, &cache, &db)
         .await
         .map_err(|e: crate::error::LauncherError| e.to_string())
 }
@@ -34,8 +33,7 @@ pub async fn scan_mods_directory(
             instance_id
         ));
     }
-    let mut cache = cache.lock().await;
-    crate::mod_scanner::scanner::scan_directory_with_db_cache(&mods_dir, &mut cache, &db)
+    crate::mod_scanner::scanner::scan_directory_with_db_cache(&mods_dir, &cache, &db)
         .await
         .map_err(|e: crate::error::LauncherError| e.to_string())
 }
@@ -55,8 +53,7 @@ pub async fn scan_mods_directory_concurrent(
         ));
     }
     let concurrency = max_concurrent.unwrap_or(4);
-    let mut cache = cache.lock().await;
-    crate::mod_scanner::scanner::scan_directory_concurrent(&mods_dir, &mut cache, Arc::clone(&*db), concurrency)
+    crate::mod_scanner::scanner::scan_directory_concurrent(&mods_dir, &cache, &db, concurrency)
         .await
         .map_err(|e: crate::error::LauncherError| e.to_string())
 }

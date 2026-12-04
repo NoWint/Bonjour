@@ -236,87 +236,83 @@ pub async fn is_mod_pinned(instance_id: String, slug: String) -> Result<bool, La
 }
 
 #[tauri::command]
+pub async fn update_installed_content(
+    instance_id: String,
+    filename: String,
+    version_id: String,
+) -> Result<(), LauncherError> {
+    let instance_id = crate::security::sanitizer::sanitize_filename(&instance_id)?;
+    let filename = crate::security::sanitizer::sanitize_filename(&filename)?;
+    let instance = crate::instance::manager::get_instance(&instance_id)?
+        .ok_or_else(|| LauncherError::InstanceNotReady("Instance not found".into()))?;
+    update_content_file(&instance, &filename, &version_id).await
+}
+
+async fn update_content_file(
+    instance: &crate::GameInstance,
+    filename: &str,
+    version_id: &str,
+) -> Result<(), LauncherError> {
+    let filename = crate::security::sanitizer::sanitize_filename(filename)?;
+    let metadata = content::load_metadata(&instance.id)?;
+    let record = metadata.get(&filename)
+        .ok_or_else(|| LauncherError::InvalidInput("Installed content record not found".into()))?;
+    if record.pinned {
+        return Err(LauncherError::InvalidInput("Unpin this item before updating".into()));
+    }
+
+    let folder = match record.content_type.as_str() {
+        "mod" => paths::get_instance_mods_dir(&instance.id),
+        "resourcepack" => paths::get_instance_resourcepacks_dir(&instance.id),
+        "shader" => paths::get_instance_shaderpacks_dir(&instance.id),
+        _ => return Err(LauncherError::InvalidInput("This content type cannot be updated in place".into())),
+    };
+    let versions = content::compatible_content_versions(instance, &record.slug, &record.source, &record.content_type).await?;
+    let version = versions.iter().find(|version| version.id == version_id)
+        .ok_or_else(|| LauncherError::InvalidInput("The selected update is no longer compatible".into()))?;
+    let file = version.files.iter().find(|file| {
+        !file.url.is_empty() && !file.filename.contains("-sources") && !file.filename.contains("-javadoc")
+    }).ok_or_else(|| LauncherError::InvalidInput("No downloadable file for this update".into()))?;
+    let old_path = folder.join(&filename);
+    let installed_name = if filename.ends_with(".disabled") {
+        format!("{}.disabled", file.filename)
+    } else {
+        file.filename.clone()
+    };
+    modrinth::download_content_file(
+        &file.url, &installed_name, &instance.id, &record.content_type, file.hashes.sha1.as_deref(),
+    ).await?;
+
+    if filename != installed_name {
+        match tokio::fs::remove_file(old_path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    content::replace_install_record(&instance.id, &filename, &installed_name, version_id)
+}
+
+#[tauri::command]
 pub async fn bulk_update_content(instance_id: String) -> Result<BulkUpdateResult, LauncherError> {
-    let updates = content::check_updates(&instance_id).await?;
-    let mods_dir = paths::get_instance_mods_dir(&instance_id);
-    let backup_dir = paths::get_instance_minecraft_dir(&instance_id).join("mods_backup");
-    let mut succeeded = 0u32;
-    let mut failed = 0u32;
-    let mut skipped_pinned = 0u32;
-    let mut errors: Vec<String> = Vec::new();
-
-    let updatable: Vec<_> = updates.into_iter().filter(|u| {
-        if u.pinned {
-            skipped_pinned += 1;
-            tracing::info!("Skipping pinned mod: {} ({})", u.slug, u.filename);
-            false
-        } else {
-            true
+    let instance_id = crate::security::sanitizer::sanitize_filename(&instance_id)?;
+    let instance = crate::instance::manager::get_instance(&instance_id)?
+        .ok_or_else(|| LauncherError::InstanceNotReady("Instance not found".into()))?;
+    let mut result = BulkUpdateResult { succeeded: 0, failed: 0, skipped_pinned: 0, errors: Vec::new() };
+    for update in content::check_updates(&instance_id).await? {
+        if update.pinned {
+            result.skipped_pinned += 1;
+            continue;
         }
-    }).collect();
-
-    if !updatable.is_empty() {
-        if !backup_dir.exists() {
-            std::fs::create_dir_all(&backup_dir)?;
-        }
-        for update in &updatable {
-            let src = mods_dir.join(&update.filename);
-            if src.exists() {
-                let backup_path = backup_dir.join(&update.filename);
-                if let Err(e) = std::fs::copy(&src, &backup_path) {
-                    tracing::warn!("Failed to backup {}: {}", update.filename, e);
-                }
+        match update_content_file(&instance, &update.filename, &update.latest_version_id).await {
+            Ok(()) => result.succeeded += 1,
+            Err(error) => {
+                result.failed += 1;
+                result.errors.push(format!("{}: {error}", update.filename));
             }
         }
     }
-
-    for update in &updatable {
-        let slug = update.slug.clone();
-        let result = modrinth::get_mod_versions(&slug, None, None).await;
-        match result {
-            Ok(versions) => {
-                if let Some(latest) = versions.first() {
-                    if let Some(file) = latest.files.first() {
-                        let old_path = mods_dir.join(&update.filename);
-                        let _ = std::fs::remove_file(&old_path);
-                        let dest = mods_dir.join(&file.filename);
-                        let queue = crate::download::queue::DownloadQueue::new();
-                        let sha1 = file.hashes.sha1.clone().unwrap_or_default();
-                        let task = crate::download::queue::DownloadTask::new(
-                            file.url.clone(),
-                            dest.clone(),
-                            sha1,
-                            file.size,
-                        );
-                        match queue.download_all(vec![task]).await {
-                            Ok(results) => {
-                                if results.iter().all(|r| r.is_ok()) {
-                                    succeeded += 1;
-                                    content::record_install(&instance_id, &update.filename, &slug, Some(&latest.id), &update.content_type, "modrinth")?;
-                                } else {
-                                    failed += 1;
-                                    errors.push(format!("{}: download failed", update.filename));
-                                }
-                            }
-                            Err(e) => {
-                                failed += 1;
-                                errors.push(format!("{}: {}", update.filename, e));
-                            }
-                        }
-                    } else {
-                        failed += 1;
-                        errors.push(format!("{}: no download file", update.filename));
-                    }
-                }
-            }
-            Err(e) => {
-                failed += 1;
-                errors.push(format!("{}: {}", update.filename, e));
-            }
-        }
-    }
-
-    Ok(BulkUpdateResult { succeeded, failed, skipped_pinned, errors })
+    Ok(result)
 }
 
 #[tauri::command]

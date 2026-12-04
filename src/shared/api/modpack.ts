@@ -1,5 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { CompatibilityReport } from '../ai/types';
+
+export interface CompatibilityReport {
+  score: number;
+  conflicts: Array<{ mod_a: string; mod_b: string; reason: string; severity: string }>;
+  missing_deps: Array<{ mod_slug: string; missing_dep: string; dep_slug: string | null }>;
+  warnings: Array<{ mod_slug: string; message: string }>;
+}
 
 export const modpackApi = {
   checkModCompatibility: (

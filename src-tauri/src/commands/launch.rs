@@ -13,19 +13,37 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde::Serialize;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggProgressSnapshot {
+    pub task_id: String,
     pub completed: u64,
     pub total: u64,
     pub bytes_downloaded: u64,
     pub current_url: String,
     pub phase: String,
     pub finished: bool,
+    pub error: Option<String>,
     pub speed_bytes_per_sec: u64,
     pub eta_seconds: u64,
+}
+
+fn emit_download_result(app: &tauri::AppHandle, task_id: &str, result: &Result<(), LauncherError>) {
+    let _ = app.emit("download-progress", AggProgressSnapshot {
+        task_id: task_id.to_owned(),
+        completed: u64::from(result.is_ok()),
+        total: 1,
+        bytes_downloaded: 0,
+        current_url: String::new(),
+        phase: "done".into(),
+        finished: true,
+        error: result.as_ref().err().map(ToString::to_string),
+        speed_bytes_per_sec: 0,
+        eta_seconds: 0,
+    });
 }
 
 pub struct DownloadAggregateProgress {
@@ -124,13 +142,6 @@ pub async fn reset_launch_state(
             true
         }
     });
-    {
-        let mut global = state.launch_state.lock();
-        let is_terminal = matches!(*global, LaunchState::Exited | LaunchState::Crashed | LaunchState::Error);
-        if is_terminal || force {
-            *global = LaunchState::Idle;
-        }
-    }
     Ok(())
 }
 
@@ -156,19 +167,15 @@ pub async fn reset_instance_launch_state(
 
 #[tauri::command]
 pub async fn cancel_launch(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     instance_id: String,
 ) -> Result<(), LauncherError> {
-    // 取消运行中的游戏：置 cancel 标记 → kill 进程 → 状态切回 Idle。
-    // 此前无取消能力，用户只能强杀启动器或等游戏自己退出，体验差且
-    // 残留状态需手动 reset。cancel 走状态机合法路径 Running→Idle。
     let (pid, cancelled) = {
         let games = state.running_games.lock();
         let game = games.get(&instance_id)
             .ok_or_else(|| LauncherError::LaunchFailed(format!("Instance {} is not running", instance_id)))?;
         let s = game.state.lock();
-        if !matches!(*s, LaunchState::Running | LaunchState::Launching) {
+        if *s != LaunchState::Running || game.pid == 0 {
             return Err(LauncherError::LaunchFailed(format!(
                 "Instance {} is not in a cancellable state: {:?}", instance_id, *s
             )));
@@ -176,45 +183,54 @@ pub async fn cancel_launch(
         (game.pid, game.cancelled.clone())
     };
 
-    // 必须在 kill 之前置位：等待线程在 wait() 返回后读取此标记，
-    // 据此把退出归类为 Idle（用户取消）而非 Crashed（崩溃）。
-    cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = tokio::process::Command::new("taskkill.exe");
+        command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        command
+    } else {
+        let mut command = tokio::process::Command::new("kill");
+        command.args(["-TERM", &pid.to_string()]);
+        command
+    };
+    request_process_stop(&mut command, &cancelled).await
+}
 
-    if pid > 0 {
-        // 跨平台终止：Unix 用 kill(SIGTERM) 让 MC 有机会保存世界；
-        // Windows 用 taskkill /T /F 终止进程树（JVM 子进程一并清理）。
-        let kill_result = if cfg!(target_os = "windows") {
-            std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-        } else {
-            std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-        };
-        if let Err(e) = kill_result {
-            tracing::warn!("Failed to signal process {}: {}", pid, e);
-        }
-    }
+async fn request_process_stop(
+    command: &mut tokio::process::Command,
+    cancelled: &AtomicBool,
+) -> Result<(), LauncherError> {
+    cancelled
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| LauncherError::LaunchFailed("Game stop is already in progress".into()))?;
 
-    // 立即把状态切到 Idle，前端可即时反馈（等待线程随后会确认 Idle，幂等）。
-    {
-        let games = state.running_games.lock();
-        if let Some(game) = games.get(&instance_id) {
-            let mut s = game.state.lock();
-            *s = LaunchState::Idle;
-        }
-    }
-    let _ = app.emit("launch-state-changed", serde_json::json!({
-        "state": LaunchState::Idle,
-        "instance_id": instance_id,
-    }));
+    // The process watcher publishes the terminal state after it reaps the game.
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        command
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
+    )
+    .await;
 
-    Ok(())
+    let message = match result {
+        Ok(Ok(status)) if status.success() => return Ok(()),
+        Ok(Ok(status)) => format!("System rejected the stop request ({status})"),
+        Ok(Err(error)) => format!("Could not run the system stop command: {error}"),
+        Err(_) => "The system stop command timed out".into(),
+    };
+    cancelled.store(false, Ordering::SeqCst);
+    Err(LauncherError::LaunchFailed(message))
+}
+
+
+fn required_download_failures(results: &[Result<(), LauncherError>]) -> Option<Vec<String>> {
+    let errors: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err().map(ToString::to_string))
+        .collect();
+    (!errors.is_empty()).then_some(errors)
 }
 
 /// 运行实例配置的启动前命令（pre_launch_command）。
@@ -276,6 +292,7 @@ pub async fn launch_game(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     control: tauri::State<'_, DownloadControlState>,
+    crash_watchers: tauri::State<'_, crate::crash_watcher::CrashWatcherState>,
     version_id: String,
     version_url: String,
     username: String,
@@ -293,6 +310,7 @@ pub async fn launch_game(
         Ok(Some(fresh)) => fresh,
         // Ok(None): 无活跃账号 / offline 账号 / 无需刷新，沿用前端传入 token 合理。
         Ok(None) => access_token,
+        Err(LauncherError::AuthSessionChanged) => return Err(LauncherError::AuthSessionChanged),
         // Err: 刷新失败（网络中断 / refresh_token 失效）。此前静默用旧 token 启动，
         // 会导致游戏因 401 闪退而用户不知是认证问题。改为返回 AuthExpired，
         // 前端据 AUTH_EXPIRED error_code 引导重新登录。
@@ -311,34 +329,32 @@ pub async fn launch_game(
         .map(|a| if a.account_type == "microsoft" { "msa".to_string() } else { "mojang".to_string() })
         .unwrap_or_else(|| "mojang".to_string());
 
-    let instance_launch_state: Arc<Mutex<LaunchState>> = {
-        let mut games = state.running_games.lock();
-        if let Some(old) = games.get(&iid) {
-            let old_state = *old.state.lock();
-            if old_state.is_busy() {
-                return Err(LauncherError::LaunchFailed(format!(
-                    "Instance {} is already in state: {:?}", iid, old_state
-                )));
-            }
-            if matches!(old_state, LaunchState::Exited | LaunchState::Crashed | LaunchState::Error) {
-                games.remove(&iid);
-            }
+    if let Some(instance_id) = &instance_id {
+        if let Err(error) = crate::crash_watcher::start_crash_watcher(
+            app.clone(),
+            &crash_watchers,
+            instance_id,
+        )
+        .await
+        {
+            tracing::warn!(%error, %instance_id, "Crash report watcher could not start");
         }
-        let game = games.entry(iid.clone()).or_insert_with(|| crate::RunningGame {
-            state: Arc::new(Mutex::new(LaunchState::Idle)),
-            pid: 0,
-            instance_id: iid.clone(),
-            started_at: std::time::Instant::now(),
-            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    }
+
+    let instance_launch_state = reserve_launch(&mut state.running_games.lock(), &iid)?;
+    let mut launcher = LaunchProcess::with_app_handle(instance_launch_state, app.clone())
+        .with_running_games(state.running_games.clone())
+        .with_download_control(DownloadControlState {
+            paused: control.paused.clone(),
+            cancelled_urls: control.cancelled_urls.clone(),
         });
-        game.state.clone()
-    };
-    let running_games_ref = state.running_games.clone();
+    if let Some(id) = &instance_id {
+        launcher = launcher.with_instance_id(id.clone());
+    }
+    launcher.force_set_state(LaunchState::Checking);
 
     let result = launch_game_inner(
-        app,
-        instance_launch_state,
-        running_games_ref,
+        app, &mut launcher,
         version_id, version_url,
         username, uuid, access_token,
         user_type,
@@ -349,20 +365,45 @@ pub async fn launch_game(
 
     if let Err(ref e) = result {
         tracing::error!("Launch failed: {}", e);
-        let games = state.running_games.lock();
-        if let Some(game) = games.get(&iid) {
-            let mut s = game.state.lock();
-            *s = LaunchState::Error;
+        let is_current = state
+            .running_games
+            .lock()
+            .get(&iid)
+            .is_some_and(|game| Arc::ptr_eq(&game.state, &launcher.state_ref()));
+        if is_current {
+            launcher.force_set_state(LaunchState::Error);
         }
     }
 
     result
 }
 
-pub(crate) async fn launch_game_inner(
+fn reserve_launch(
+    games: &mut std::collections::HashMap<String, crate::RunningGame>,
+    instance_id: &str,
+) -> Result<Arc<Mutex<LaunchState>>, LauncherError> {
+    if let Some(old) = games.get(instance_id) {
+        let old_state = *old.state.lock();
+        if old_state.is_busy() || old.pid != 0 {
+            return Err(LauncherError::InstanceLocked(format!(
+                "Instance {instance_id} is already in state {old_state:?}"
+            )));
+        }
+    }
+    let state = Arc::new(Mutex::new(LaunchState::Checking));
+    games.insert(instance_id.to_owned(), crate::RunningGame {
+        state: Arc::clone(&state),
+        pid: 0,
+        instance_id: instance_id.to_owned(),
+        started_at: std::time::Instant::now(),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    });
+    Ok(state)
+}
+
+async fn launch_game_inner(
     _app: tauri::AppHandle,
-    launch_state: Arc<Mutex<LaunchState>>,
-    running_games: Arc<Mutex<std::collections::HashMap<String, crate::RunningGame>>>,
+    launcher: &mut LaunchProcess,
     version_id: String,
     version_url: String,
     username: String,
@@ -376,48 +417,18 @@ pub(crate) async fn launch_game_inner(
     instance_id: Option<String>,
     control: &DownloadControlState,
 ) -> Result<(), LauncherError> {
-    {
-        let mut current = launch_state.lock();
-        if current.is_busy() {
-            return Err(LauncherError::LaunchFailed(format!(
-                "Game is already in state: {:?}", *current
-            )));
-        }
-        *current = LaunchState::Idle;
-    }
-
     let client_jar_path = paths::get_versions_dir()
         .join(&version_id)
         .join(format!("{}.jar", version_id));
 
     let details = if !client_jar_path.exists() {
-        {
-            let mut current = launch_state.lock();
-            if current.can_transition_to(LaunchState::Downloading) {
-                tracing::info!("Launch state: {:?} -> {:?}", *current, LaunchState::Downloading);
-                *current = LaunchState::Downloading;
-                let _ = _app.emit("launch-state-changed", serde_json::json!({
-                    "state": LaunchState::Downloading,
-                    "instance_id": instance_id,
-                }));
-            }
-        }
+        launcher.set_state(LaunchState::Downloading)?;
         tracing::info!("Client JAR not found, downloading version {} first", version_id);
         // 复用 tauri::State 中托管的 DownloadControlState：此前 new() 了一个
         // 全新实例，用户的暂停/取消按钮无法作用到启动期自动下载，点取消后
         // 后台仍在下，体验割裂。复用后取消/暂停立即生效。
         download_version_inner(&version_id, &version_url, _app.clone(), control).await?;
-        // 下载完成后强制重置为 Idle（Downloading → Idle 是非法转换，但此处需要重置
-        // 以便后续 LaunchProcess::launch 从 Idle 开始正常状态机流程）。
-        {
-            let mut current = launch_state.lock();
-            tracing::info!("Launch state (forced): {:?} -> {:?}", *current, LaunchState::Idle);
-            *current = LaunchState::Idle;
-            let _ = _app.emit("launch-state-changed", serde_json::json!({
-                "state": LaunchState::Idle,
-                "instance_id": instance_id,
-            }));
-        }
+        launcher.set_state(LaunchState::Checking)?;
         version::resolver::load_local_version(&version_id)
             .ok_or_else(|| LauncherError::VersionNotFound(format!("Version JSON for {} not found after download", version_id)))?
     } else {
@@ -434,9 +445,7 @@ pub(crate) async fn launch_game_inner(
     // 启动前检查并下载缺失的 asset 文件，避免 MC 因资源缺失而崩溃。
     // 只在 client JAR 已存在（跳过完整下载流程）时检查，避免与 download_version_inner 重复。
     if client_jar_path.exists() {
-        if let Err(e) = verify_and_download_assets(&_app, &resolved.asset_index).await {
-            tracing::warn!("Asset verification failed: {}. Continuing launch anyway.", e);
-        }
+        verify_and_download_assets(&_app, &resolved.asset_index, control).await?;
     }
 
     if let Some(ref iid) = &instance_id {
@@ -499,10 +508,16 @@ pub(crate) async fn launch_game_inner(
                     // 下载加载器库（DownloadQueue 会自动跳过已存在的文件）
                     if !loader_result.extra_libraries.is_empty() {
                         let tasks = crate::download::queue::build_library_download_tasks(&loader_result.extra_libraries);
-                        let queue = DownloadQueue::new();
-                        match queue.download_all(tasks).await {
-                            Ok(_) => tracing::info!("Loader libraries verified/downloaded successfully"),
-                            Err(e) => tracing::warn!("Failed to download some loader libraries: {}", e),
+                        let queue = DownloadQueue::with_control(DownloadControlState {
+                            paused: control.paused.clone(),
+                            cancelled_urls: control.cancelled_urls.clone(),
+                        });
+                        let results = queue.download_all(tasks).await?;
+                        if let Some(errors) = required_download_failures(&results) {
+                            return Err(LauncherError::DownloadFailed(format!(
+                                "Required loader libraries failed: {}",
+                                errors.join("; ")
+                            )));
                         }
                     }
                     resolved.main_class = loader_result.main_class;
@@ -544,13 +559,8 @@ pub(crate) async fn launch_game_inner(
 
     let instance_settings = InstanceSettings { id: instance_id.clone(), max_memory, min_memory, java_path, jvm_args, user_type: Some(user_type), debug_mode: None, debug_port: None };
     let ctx = LaunchContext::build(resolved, original_version_id, username, uuid, access_token, Some(instance_settings))?;
-    let mut launcher = LaunchProcess::with_app_handle(launch_state, _app.clone())
-        .with_running_games(running_games);
-    if let Some(ref iid) = instance_id {
-        launcher = launcher.with_instance_id(iid.clone());
-    }
     if let Some(post) = post_cmd {
-        launcher = launcher.with_post_exit_command(post);
+        launcher.set_post_exit_command(post);
     }
     let result = launcher.launch(ctx).await;
     if result.is_ok() {
@@ -566,6 +576,7 @@ pub(crate) async fn launch_game_inner(
 async fn verify_and_download_assets(
     app: &tauri::AppHandle,
     asset_index: &crate::version::resolver::AssetIndex,
+    control: &DownloadControlState,
 ) -> Result<(), LauncherError> {
     let assets_dir = paths::get_assets_dir();
     let index_path = assets_dir.join("indexes").join(format!("{}.json", asset_index.id));
@@ -574,7 +585,10 @@ async fn verify_and_download_assets(
     if !index_path.exists() {
         tracing::info!("Asset index {} not found, downloading...", asset_index.id);
         let index_task = crate::download::queue::build_asset_index_task(asset_index);
-        let queue = DownloadQueue::new();
+        let queue = DownloadQueue::with_control(DownloadControlState {
+            paused: control.paused.clone(),
+            cancelled_urls: control.cancelled_urls.clone(),
+        });
         queue.download_single(&index_task).await?;
     }
 
@@ -599,6 +613,7 @@ async fn verify_and_download_assets(
 
     // 下载缺失的文件（DownloadQueue 会自动校验 SHA1）
     let total_assets = missing_tasks.len();
+    let task_id = uuid::Uuid::new_v4().to_string();
     let progress_assets = Arc::new(Mutex::new(DownloadAggregateProgress {
         completed: 0,
         total: total_assets as u64,
@@ -611,6 +626,7 @@ async fn verify_and_download_assets(
 
     let app_for_assets = app.clone();
     let progress_assets_cb = progress_assets.clone();
+    let callback_task_id = task_id.clone();
     let asset_callback = move |p: DownloadProgress| {
         let mut agg = progress_assets_cb.lock();
         agg.bytes_downloaded = agg.bytes_downloaded.saturating_add(p.downloaded);
@@ -620,27 +636,35 @@ async fn verify_and_download_assets(
         }
         let (speed, eta) = compute_agg_speed_eta(agg.bytes_downloaded, agg.start_time);
         let _ = app_for_assets.emit("download-progress", AggProgressSnapshot {
+            task_id: callback_task_id.clone(),
             completed: agg.completed,
             total: agg.total,
             bytes_downloaded: agg.bytes_downloaded,
             current_url: agg.current_url.clone(),
             phase: agg.phase.clone(),
-            finished: agg.completed >= agg.total,
+            finished: false,
+            error: None,
             speed_bytes_per_sec: speed,
             eta_seconds: eta,
         });
     };
 
-    let asset_queue = DownloadQueue::new().with_callback(asset_callback);
-    let results = asset_queue.download_all(missing_tasks).await?;
-    let errors: Vec<_> = results.into_iter().filter_map(|r| r.err()).collect();
-    if !errors.is_empty() {
-        tracing::error!("{} asset downloads failed", errors.len());
-    } else {
-        tracing::info!("Assets download completed: {} files", total_assets);
-    }
-
-    Ok(())
+    let asset_queue = DownloadQueue::with_control(DownloadControlState {
+        paused: control.paused.clone(),
+        cancelled_urls: control.cancelled_urls.clone(),
+    })
+    .with_callback(asset_callback);
+    let result = asset_queue.download_all(missing_tasks).await.and_then(|results| {
+        if let Some(errors) = required_download_failures(&results) {
+            return Err(LauncherError::DownloadFailed(format!(
+                "{} of {} required assets failed: {}",
+                errors.len(), total_assets, errors[0],
+            )));
+        }
+        Ok(())
+    });
+    emit_download_result(app, &task_id, &result);
+    result
 }
 
 pub async fn download_version_inner(
@@ -648,6 +672,19 @@ pub async fn download_version_inner(
     version_url: &str,
     app: tauri::AppHandle,
     control: &DownloadControlState,
+) -> Result<(), LauncherError> {
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let result = download_version_files(version_id, version_url, &app, control, &task_id).await;
+    emit_download_result(&app, &task_id, &result);
+    result
+}
+
+async fn download_version_files(
+    version_id: &str,
+    version_url: &str,
+    app: &tauri::AppHandle,
+    control: &DownloadControlState,
+    task_id: &str,
 ) -> Result<(), LauncherError> {
     let details = version::resolver::resolve_version_with_parents(version_id, version_url).await?;
     version::resolver::save_local_version(version_id, &details)?;
@@ -665,6 +702,7 @@ pub async fn download_version_inner(
 
     let progress_for_cb = progress.clone();
     let app_for_cb = app.clone();
+    let callback_task_id = task_id.to_owned();
     let callback = move |p: DownloadProgress| {
         let mut agg = progress_for_cb.lock();
         agg.bytes_downloaded = agg.bytes_downloaded.saturating_add(p.downloaded);
@@ -672,11 +710,13 @@ pub async fn download_version_inner(
         if p.finished { agg.completed += 1; }
         let (speed, eta) = compute_agg_speed_eta(agg.bytes_downloaded, agg.start_time);
         let _ = app_for_cb.emit("download-progress", AggProgressSnapshot {
+            task_id: callback_task_id.clone(),
             completed: agg.completed, total: agg.total,
             bytes_downloaded: agg.bytes_downloaded,
             current_url: agg.current_url.clone(),
             phase: agg.phase.clone(),
-            finished: agg.completed >= agg.total,
+            finished: false,
+            error: None,
             speed_bytes_per_sec: speed,
             eta_seconds: eta,
         });
@@ -700,14 +740,14 @@ pub async fn download_version_inner(
     }).with_callback(callback);
     let results = queue.download_all(tasks).await?;
     let total = results.len();
-    let succeeded = results.iter().filter(|r| r.is_ok()).count();
-    let errors: Vec<_> = results.into_iter().filter_map(|r| r.err()).collect();
-    if !errors.is_empty() {
+    if let Some(errors) = required_download_failures(&results) {
         tracing::error!("{}/{} core downloads failed", errors.len(), total);
-        if succeeded == 0 {
-            return Err(LauncherError::DownloadFailed(format!("All {}/{} downloads failed", errors.len(), total)));
-        }
-        tracing::warn!("Partial download failure: {}/{} succeeded, some features may not work", succeeded, total);
+        return Err(LauncherError::DownloadFailed(format!(
+            "{} of {} required game files failed: {}",
+            errors.len(),
+            total,
+            errors[0]
+        )));
     }
 
     let asset_object_tasks = crate::download::queue::build_asset_object_tasks(&resolved.asset_index.id).await?;
@@ -721,6 +761,7 @@ pub async fn download_version_inner(
             start_time: std::time::Instant::now(),
         }));
         let progress_assets_cb = progress_assets.clone();
+        let callback_task_id = task_id.to_owned();
         let asset_callback = move |p: DownloadProgress| {
             let mut agg = progress_assets_cb.lock();
             agg.bytes_downloaded = agg.bytes_downloaded.saturating_add(p.downloaded);
@@ -728,11 +769,13 @@ pub async fn download_version_inner(
             if p.finished { agg.completed += 1; }
             let (speed, eta) = compute_agg_speed_eta(agg.bytes_downloaded, agg.start_time);
             let _ = app_for_assets.emit("download-progress", AggProgressSnapshot {
+                task_id: callback_task_id.clone(),
                 completed: agg.completed, total: agg.total,
                 bytes_downloaded: agg.bytes_downloaded,
                 current_url: agg.current_url.clone(),
                 phase: agg.phase.clone(),
-                finished: agg.completed >= agg.total,
+                finished: false,
+                error: None,
                 speed_bytes_per_sec: speed,
                 eta_seconds: eta,
             });
@@ -743,21 +786,17 @@ pub async fn download_version_inner(
             cancelled_urls: control.cancelled_urls.clone(),
         }).with_callback(asset_callback);
         let results = asset_queue.download_all(asset_object_tasks).await?;
-        let errors: Vec<_> = results.into_iter().filter_map(|r| r.err()).collect();
-        if !errors.is_empty() {
-            tracing::error!("{} asset downloads failed", errors.len());
+        if let Some(errors) = required_download_failures(&results) {
+            return Err(LauncherError::DownloadFailed(format!(
+                "{} of {} required assets failed: {}",
+                errors.len(),
+                total_assets,
+                errors[0]
+            )));
         }
     }
 
     extract_natives_async_for_version(&resolved).await?;
-
-    let _ = app_clone.emit("download-progress", AggProgressSnapshot {
-        completed: 1, total: 1, bytes_downloaded: 0,
-        current_url: String::new(), phase: "done".to_string(),
-        finished: true,
-        speed_bytes_per_sec: 0,
-        eta_seconds: 0,
-    });
 
     Ok(())
 }

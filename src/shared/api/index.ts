@@ -16,16 +16,11 @@ import {
   persistentCacheEvictExpired,
   twoLayerCachedInvoke,
 } from './cache';
-import { socialApi } from './social';
-import { chatApi } from './chat';
 import { modpackindexApi } from './modpackindex';
 import { crashApi } from './crash';
-import { workflowApi } from './workflow';
 import { modpackApi } from './modpack';
 import * as modScanner from './modScanner';
 import * as servers from './servers';
-import * as p2p from './p2p';
-import * as shell from './shell';
 
 export type * from './types';
 export type { MojangProfile, YggdrasilServerPreset } from './auth';
@@ -38,22 +33,11 @@ export {
   persistentCacheEvictExpired,
   twoLayerCachedInvoke,
 } from './cache';
-export {
-  getActiveShell,
-  setActiveShell,
-  scanCustomShells,
-  importCustomShell,
-  removeCustomShell,
-  getCustomShellEntry,
-  getCustomShellCss,
-  saveShellConfig,
-  loadShellConfig,
-} from './shell';
-
 const downloadVersion = (versionId: string, versionUrl: string) =>
   invoke<void>('download_version', { versionId, versionUrl });
 
 export const api = {
+  updateInstalledContent: content.updateInstalledContent,
   onDownloadProgress: versions.onDownloadProgress,
   onContentDownloadProgress: versions.onContentDownloadProgress,
   onModpackImportProgress: versions.onModpackImportProgress,
@@ -85,15 +69,11 @@ export const api = {
   cancelDownload: versions.cancelDownload,
   isDownloadPaused: versions.isDownloadPaused,
   launchGame: instances.launchGame,
-  debugLaunch: instances.debugLaunch,
   getGameDir: instances.getGameDir,
   getDefaultGameDir: instances.getDefaultGameDir,
   listInstances: instances.listInstances,
   createInstance: instances.createInstance,
   deleteInstance: instances.deleteInstance,
-  softDeleteInstance: instances.softDeleteInstance,
-  restoreInstance: instances.restoreInstance,
-  cleanupTrash: instances.cleanupTrash,
   updateInstance: instances.updateInstance,
   getInstance: instances.getInstance,
   openFolder: instances.openFolder,
@@ -121,7 +101,6 @@ export const api = {
   getProjectDetails: modrinth.getProjectDetails,
   getTrendingContent: modrinth.getTrendingContent,
   getRecentlyUpdated: modrinth.getRecentlyUpdated,
-  batchGetProjects: modrinth.batchGetProjects,
 
   listInstanceMods: content.listInstanceMods,
   listInstanceResourcepacks: content.listInstanceResourcepacks,
@@ -244,20 +223,11 @@ export const api = {
   cliLaunch: system.cliLaunch,
   getWebApiStatus: system.getWebApiStatus,
 
-  listFriends: system.listFriends,
-  addFriend: system.addFriend,
-  removeFriend: system.removeFriend,
 
   startLanDiscovery: system.startLanDiscovery,
   stopLanDiscovery: system.stopLanDiscovery,
   getLanWorlds: system.getLanWorlds,
 
-  scanP2PPeers: system.scanP2PPeers,
-  sendFileP2P: system.sendFileP2P,
-
-  startDiscordRpc: system.startDiscordRpc,
-  stopDiscordRpc: system.stopDiscordRpc,
-  updateDiscordPresence: system.updateDiscordPresence,
 
   getLaunchProfilingData: instances.getLaunchProfilingData,
   getFrameTimeData: instances.getFrameTimeData,
@@ -268,14 +238,6 @@ export const api = {
   getMinecraftArticle: system.getMinecraftArticle,
   openUrl: system.openUrl,
 
-  downloadTerracotta: system.downloadTerracotta,
-  isTerracottaInstalled: system.isTerracottaInstalled,
-  startTerracotta: system.startTerracotta,
-  stopTerracotta: system.stopTerracotta,
-  getTerracottaState: system.getTerracottaState,
-  terracottaSetHost: system.terracottaSetHost,
-  terracottaSetGuest: system.terracottaSetGuest,
-  terracottaSetIdle: system.terracottaSetIdle,
 
   getSecurityConfig: security.getSecurityConfig,
   saveSecurityConfig: security.saveSecurityConfig,
@@ -329,7 +291,6 @@ export const api = {
   autoSelectJre: system.autoSelectJre,
   downloadJreVersionCmd: system.downloadJreVersionCmd,
   listJreVersions: system.listJreVersions,
-  getCachedImage: system.getCachedImage,
   getRecommendedConfig: system.getRecommendedConfig,
 
   getUrlConfig: system.getUrlConfig,
@@ -344,30 +305,13 @@ export const api = {
   persistentCacheEvictExpired,
   twoLayerCachedInvoke,
 
-  social: socialApi,
-  chat: chatApi,
   mpindex: modpackindexApi,
   crash: crashApi,
 
   /** Diagnose a crash from raw log content. */
   diagnoseCrashFromContent: crashApi.diagnoseCrashFromContent,
-  workflow: workflowApi,
   modpack: modpackApi,
   modScanner,
   servers,
-  p2p: {
-    getStatus: p2p.getP2PStatus,
-    connect: p2p.p2pConnect,
-    disconnect: p2p.p2pDisconnect,
-  },
 
-  getActiveShell: shell.getActiveShell,
-  setActiveShell: shell.setActiveShell,
-  scanCustomShells: shell.scanCustomShells,
-  importCustomShell: shell.importCustomShell,
-  removeCustomShell: shell.removeCustomShell,
-  getCustomShellEntry: shell.getCustomShellEntry,
-  getCustomShellCss: shell.getCustomShellCss,
-  saveShellConfig: shell.saveShellConfig,
-  loadShellConfig: shell.loadShellConfig,
 };

@@ -224,7 +224,8 @@ function PlayArea({
   javaVersion,
   sysInfo,
   onLaunch,
-  onReset,
+  onStop,
+  stopping,
   t,
 }: {
   instance: GameInstance | null;
@@ -233,20 +234,10 @@ function PlayArea({
   javaVersion: number | null;
   sysInfo: SystemInfo | null;
   onLaunch: () => void;
-  onReset: () => void;
+  onStop: () => void;
+  stopping: boolean;
   t: (key: string) => string;
 }) {
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const [showCountdown, setShowCountdown] = useState(false);
-  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Clean up countdown timer
-  useEffect(() => {
-    return () => {
-      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-    };
-  }, []);
-
   const stateLabel: Record<LaunchState, string> = {
     idle: t('home.stateLabel.idle'),
     checking: t('home.stateLabel.checking'),
@@ -260,78 +251,30 @@ function PlayArea({
   };
 
   const isError = launchState === 'crashed' || launchState === 'error';
-  const canClick = (instance && !isBusy && !showCountdown) || launchState === 'exited' || isError;
-
-  const handleClick = () => {
-    if (showCountdown) return;
-    if (launchState === 'exited' || isError) {
-      onReset();
-      setShowCountdown(false);
-      setCountdown(null);
-      if (!isBusy && instance) {
-        setShowCountdown(true);
-        setCountdown(3);
-        let tick = 3;
-        countdownTimerRef.current = setInterval(() => {
-          tick -= 1;
-          if (tick <= 0) {
-            clearInterval(countdownTimerRef.current!);
-            countdownTimerRef.current = null;
-            setCountdown(0);
-            setShowCountdown(false);
-            onLaunch();
-          } else {
-            setCountdown(tick);
-          }
-        }, 1000);
-      }
-      return;
-    }
-    if (!isBusy && instance) {
-      // Start countdown animation, then launch
-      setShowCountdown(true);
-      setCountdown(3);
-      let tick = 3;
-      countdownTimerRef.current = setInterval(() => {
-        tick -= 1;
-        if (tick <= 0) {
-          clearInterval(countdownTimerRef.current!);
-          countdownTimerRef.current = null;
-          setCountdown(0);
-          setShowCountdown(false);
-          onLaunch();
-        } else {
-          setCountdown(tick);
-        }
-      }, 1000);
-    }
-  };
+  const canClick = !!instance && !isBusy;
 
   return (
     <div className={styles.playArea}>
       <div
-        className={`${styles.playArea__panel} ${canClick ? styles['playArea__panel--clickable'] : ''} ${isError ? styles['playArea__panel--error'] : ''} ${showCountdown ? styles['playArea__panel--countdown'] : ''}`}
-        onClick={handleClick}
+        className={`${styles.playArea__panel} ${canClick ? styles['playArea__panel--clickable'] : ''} ${isError ? styles['playArea__panel--error'] : ''}`}
+        role={canClick ? 'button' : undefined}
+        tabIndex={canClick ? 0 : undefined}
+        aria-label={canClick ? t('common.launch') : undefined}
+        onClick={canClick ? onLaunch : undefined}
+        onKeyDown={canClick ? (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onLaunch();
+          }
+        } : undefined}
       >
         <AccentCorner position="topRight" />
         <AccentCorner position="bottomLeft" />
         <div className={styles.playArea__inner} />
         <div className={styles.playArea__decorLine} />
 
-        {/* Countdown ring animation */}
-        {showCountdown && (
-          <div className={styles.countdownRing}>
-            <div className={styles.countdownRingInner} />
-          </div>
-        )}
-
         <div className={styles.playArea__content}>
-          {showCountdown ? (
-            <div className={styles.countdownText}>
-              <div className={styles.countdownLabel}>{t('home.countdown.launchingIn')}</div>
-              <div className={styles.countdownNumber}>{countdown}</div>
-            </div>
-          ) : isBusy || launchState !== 'idle' ? (
+          {isBusy || launchState !== 'idle' ? (
             <div
               className={`${styles.playArea__stateText} ${isBusy ? styles['playArea__stateText--busy'] : styles['playArea__stateText--idle']}`}
             >
@@ -367,6 +310,12 @@ function PlayArea({
           </div>
         </div>
       </div>
+
+      {launchState === 'running' && (
+        <Button variant="secondary" size="sm" disabled={stopping} onClick={onStop}>
+          {t(stopping ? 'home.stoppingGame' : 'home.stopGame')}
+        </Button>
+      )}
 
       <div className={styles.quickStats}>
         <div className={styles.statCard}>
@@ -434,10 +383,28 @@ export default function HomePage() {
   const [showVersionPopup, setShowVersionPopup] = useState(false);
   const [skinUrl, setSkinUrl] = useState<string | null>(null);
   const [skinModel, setSkinModel] = useState<'default' | 'slim' | 'auto-detect'>('auto-detect');
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const launchRequests = useRef(new Set<string>());
+  const [requestedLaunches, setRequestedLaunches] = useState<string[]>([]);
   const activeInstance =
     recentInstances.find((i) => i.id === selectedInstanceId) ||
     (recentInstances.length > 0 ? recentInstances[0] : null);
   const launchState = getInstanceLaunchState(runningGames, activeInstance?.id ?? null);
+  const stoppingState = getInstanceLaunchState(runningGames, stoppingId);
+  useEffect(() => {
+    if (stoppingId && stoppingState !== 'running') setStoppingId(null);
+  }, [stoppingId, stoppingState]);
+
+  const stopActiveGame = async () => {
+    if (!activeInstance || stoppingId) return;
+    setStoppingId(activeInstance.id);
+    try {
+      await api.cancelLaunch(activeInstance.id);
+    } catch (error) {
+      setStoppingId(null);
+      addToast({ type: 'error', title: t('home.stopGame'), message: formatError(error) });
+    }
+  };
   const activeInstanceRunning = activeInstance
     ? runningGames.some(
         (g) =>
@@ -448,7 +415,7 @@ export default function HomePage() {
           g.state !== 'idle',
       )
     : false;
-  const isBusy = activeInstanceRunning;
+  const isBusy = activeInstanceRunning || (!!activeInstance && requestedLaunches.includes(activeInstance.id));
   const anyGameRunning = runningGames.some(
     (g) =>
       g.state === 'running' ||
@@ -613,6 +580,9 @@ export default function HomePage() {
 
   const handleLaunch = useCallback(
     async (instance: GameInstance) => {
+      if (launchRequests.current.has(instance.id)) return;
+      launchRequests.current.add(instance.id);
+      setRequestedLaunches((current) => [...current, instance.id]);
       setError('');
 
       // beforeInstanceLaunch 钩子（可拦截）
@@ -622,6 +592,8 @@ export default function HomePage() {
         versionId: instance.version_id,
       });
       if (!beforeResult.allow) {
+        launchRequests.current.delete(instance.id);
+        setRequestedLaunches((current) => current.filter((id) => id !== instance.id));
         const msg = beforeResult.reason ?? 'Launch blocked by plugin';
         setError(msg);
         addToast({ type: 'warning', title: 'Launch blocked', message: msg });
@@ -680,6 +652,8 @@ export default function HomePage() {
           setTimeout(() => setError(''), 8000);
         }
       } finally {
+        launchRequests.current.delete(instance.id);
+        setRequestedLaunches((current) => current.filter((id) => id !== instance.id));
         // afterInstanceLaunch 钩子（fire-and-forget）
         await pluginManager.emitLifecycleHook('afterInstanceLaunch', {
           instanceId: instance.id,
@@ -1299,9 +1273,8 @@ export default function HomePage() {
                   javaVersion={javaVersion}
                   sysInfo={sysInfo}
                   onLaunch={() => activeInstance && handleLaunch(activeInstance)}
-                  onReset={() =>
-                    activeInstance ? api.resetInstanceLaunchState(activeInstance.id) : api.resetLaunchState()
-                  }
+                  onStop={stopActiveGame}
+                  stopping={stoppingId === activeInstance?.id}
                   t={t}
                 />
 

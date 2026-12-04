@@ -12,14 +12,7 @@ import manifest from './manifest.json';
 
 interface CrashPayload {
   instanceId?: string;
-  crashLogPath?: string;
-  crashLogContent?: string;
-}
-
-interface WorkflowPayload {
-  workflowId?: string;
-  status?: string;
-  result?: unknown;
+  crashReportPath?: string;
 }
 
 export const aiPlugin = definePlugin({
@@ -33,13 +26,10 @@ export const aiPlugin = definePlugin({
     ctx.events.on('instance:crashed', (data) => {
       const payload = (data ?? {}) as CrashPayload;
       ctx.logger.info('Instance crashed, AI will analyze', payload);
-      // 优先使用崩溃日志内容；否则使用路径让后端读取
-      const invokeArgs = payload.crashLogContent
-        ? { content: payload.crashLogContent, instanceId: payload.instanceId }
-        : { crashLogPath: payload.crashLogPath, instanceId: payload.instanceId };
-      const command = payload.crashLogContent ? 'diagnose_crash_from_content' : 'diagnose_crash';
       ctx
-        .invoke<{ summary?: string; cause?: string; fixes?: unknown[] }>(command, invokeArgs)
+        .invoke<{ summary?: string; cause?: string; fixes?: unknown[] }>('diagnose_instance_crash', {
+          instanceId: payload.instanceId,
+        })
         .then((diagnosis) => {
           ctx.events.emit('ai:crash-analyzed', {
             instanceId: payload.instanceId,
@@ -54,29 +44,6 @@ export const aiPlugin = definePlugin({
             error: e instanceof Error ? e.message : String(e),
           });
         });
-    });
-
-    // 监听工作流完成事件，刷新 UI 状态
-    ctx.events.on('workflow:completed', (data) => {
-      const payload = (data ?? {}) as WorkflowPayload;
-      ctx.logger.info('Workflow completed', payload);
-      // 广播工作流完成通知，便于 UI 显示 toast
-      ctx.events.emit('ai:workflow-notification', {
-        workflowId: payload.workflowId,
-        status: payload.status ?? 'completed',
-        result: payload.result,
-      });
-    });
-
-    // 监听工作流失败事件
-    ctx.events.on('workflow:failed', (data) => {
-      const payload = (data ?? {}) as WorkflowPayload;
-      ctx.logger.warn('Workflow failed', payload);
-      ctx.events.emit('ai:workflow-notification', {
-        workflowId: payload.workflowId,
-        status: 'failed',
-        result: payload.result,
-      });
     });
 
     ctx.logger.info('AI Assistant plugin activated');

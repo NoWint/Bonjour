@@ -1,4 +1,5 @@
 use crate::config;
+use crate::download::queue::DownloadControlState;
 use crate::error::LauncherError;
 use crate::instance;
 use crate::launch::args::{self, LaunchContext};
@@ -16,15 +17,19 @@ pub struct LaunchProcess {
     instance_id: Option<String>,
     running_games: Option<Arc<Mutex<std::collections::HashMap<String, crate::RunningGame>>>>,
     post_exit_command: Option<String>,
+    download_control: Option<DownloadControlState>,
 }
 
 impl LaunchProcess {
-    pub fn new(state: Arc<Mutex<LaunchState>>) -> Self {
-        LaunchProcess { state, app_handle: None, instance_id: None, running_games: None, post_exit_command: None }
-    }
-
     pub fn with_app_handle(state: Arc<Mutex<LaunchState>>, app: tauri::AppHandle) -> Self {
-        LaunchProcess { state, app_handle: Some(app), instance_id: None, running_games: None, post_exit_command: None }
+        LaunchProcess {
+            state,
+            app_handle: Some(app),
+            instance_id: None,
+            running_games: None,
+            post_exit_command: None,
+            download_control: None,
+        }
     }
 
     pub fn with_instance_id(mut self, id: String) -> Self {
@@ -37,9 +42,17 @@ impl LaunchProcess {
         self
     }
 
-    pub fn with_post_exit_command(mut self, cmd: String) -> Self {
-        self.post_exit_command = Some(cmd);
+    pub fn with_download_control(mut self, control: DownloadControlState) -> Self {
+        self.download_control = Some(control);
         self
+    }
+
+    pub(crate) fn state_ref(&self) -> Arc<Mutex<LaunchState>> {
+        Arc::clone(&self.state)
+    }
+
+    pub(crate) fn set_post_exit_command(&mut self, cmd: String) {
+        self.post_exit_command = Some(cmd);
     }
 
     pub fn set_state(&self, new_state: LaunchState) -> Result<(), LauncherError> {
@@ -77,8 +90,6 @@ impl LaunchProcess {
     pub async fn launch(&self, mut ctx: LaunchContext) -> Result<(), LauncherError> {
         let launch_start = std::time::Instant::now();
         let mut profile_stages: Vec<ProfileStage> = Vec::new();
-
-        self.set_state(LaunchState::Checking)?;
 
         let check_start = std::time::Instant::now();
         let missing = self.check_files(&ctx);
@@ -194,12 +205,16 @@ impl LaunchProcess {
             details: format!("{} JVM args", command.len()),
         });
 
-        tracing::info!("Launching Minecraft with {} args", command.len());
-        tracing::info!("Java: {}", &command[0]);
-        tracing::info!("Full command: {}", command.join(" "));
-
-        let program = &command[0];
-        let cmd_args = &command[1..];
+        let (program, cmd_args) = command.split_first().ok_or_else(|| {
+            LauncherError::LaunchFailed("Missing Java executable in launch command".into())
+        })?;
+        tracing::info!(
+            java = %program,
+            version = %ctx.version.id,
+            instance_id = self.instance_id.as_deref(),
+            argument_count = cmd_args.len(),
+            "Launching Minecraft"
+        );
 
         let spawn_start = std::time::Instant::now();
         let mut child = std::process::Command::new(program)
@@ -220,15 +235,15 @@ impl LaunchProcess {
         let pid = child.id();
         tracing::info!("Game process started with PID: {}", pid);
 
-        if let Some(ref games) = self.running_games {
-            if let Some(ref iid) = self.instance_id {
+        let cancelled_for_exit = self.running_games.as_ref().zip(self.instance_id.as_ref())
+            .and_then(|(games, iid)| {
                 let mut g = games.lock();
-                if let Some(entry) = g.get_mut(iid) {
+                g.get_mut(iid).filter(|entry| Arc::ptr_eq(&entry.state, &self.state)).map(|entry| {
                     entry.pid = pid;
                     entry.started_at = std::time::Instant::now();
-                }
-            }
-        }
+                    entry.cancelled.clone()
+                })
+            });
 
         self.set_state(LaunchState::Running)?;
 
@@ -305,17 +320,8 @@ impl LaunchProcess {
             let output = child.wait();
             let elapsed = launch_instant.elapsed().as_secs();
 
-            // 读取 cancel 标记：cancel_launch 在 kill 前置位，故 wait 返回时已可见。
-            // 注意必须在持有 games 锁时 load（返回 bool，Copy），不能返回 &RunningGame
-            // 否则引用逃逸出 MutexGuard 生命周期。
-            let was_cancelled = running_games_for_exit.as_ref()
-                .and_then(|games| {
-                    let g = games.lock();
-                    instance_id_for_exit.as_ref().and_then(|iid| {
-                        g.get(iid).map(|e| e.cancelled.load(std::sync::atomic::Ordering::SeqCst))
-                    })
-                })
-                .unwrap_or(false);
+            let was_cancelled = cancelled_for_exit
+                .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::SeqCst));
 
             match output {
                 Ok(status) => {
@@ -375,7 +381,9 @@ impl LaunchProcess {
             if let Some(ref games) = running_games_for_exit {
                 if let Some(ref iid) = instance_id_for_exit {
                     let mut g = games.lock();
-                    if let Some(entry) = g.get_mut(iid) {
+                    if let Some(entry) = g.get_mut(iid)
+                        .filter(|entry| Arc::ptr_eq(&entry.state, &state_clone))
+                    {
                         let s = entry.state.lock();
                         // Idle 也算终态（cancel 路径），需清理 pid。
                         if matches!(*s, LaunchState::Exited | LaunchState::Crashed | LaunchState::Error | LaunchState::Idle) {
@@ -508,7 +516,9 @@ impl LaunchProcess {
 
         if !tasks.is_empty() {
             tracing::info!("Downloading {} missing files...", tasks.len());
-            let queue = crate::download::queue::DownloadQueue::new();
+            let queue = crate::download::queue::DownloadQueue::with_control(
+                self.download_control.clone().unwrap_or_default(),
+            );
             let results = queue.download_all(tasks).await?;
             let errors: Vec<_> = results.into_iter().filter_map(|r| r.err()).collect();
             if !errors.is_empty() {

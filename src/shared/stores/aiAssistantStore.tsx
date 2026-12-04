@@ -3,8 +3,6 @@ import type { ChatMessage as ChatMessageType, AIConfig, Task } from '../ai/types
 import { DEFAULT_AI_CONFIG } from '../ai/types';
 import { getCommand } from '../ai/commands';
 import { taskQueue } from '../ai/taskQueue';
-import { workflowApi } from '../api/workflow';
-import type { WorkflowProgressEvent, WorkflowErrorEvent, WorkflowCompleteEvent, CrashDetectedEvent } from '../api/types';
 import { PiAgent } from '../ai/pi/agent';
 import { requestConfirmation } from '../ai/pi/session';
 import type { PiEvent } from '../ai/pi/types';
@@ -16,8 +14,6 @@ interface AIAssistantState {
   error: string;
   config: AIConfig;
   tasks: Record<string, Task>;
-  activeWorkflows: Record<string, { id: string; step: number; totalSteps: number; stepName: string }>;
-  crashAlert: { instanceId: string; crashReportPath: string; severity: string } | null;
   piAgent: PiAgent | null;
 }
 
@@ -30,9 +26,6 @@ type AIAssistantAction =
   | { type: 'SET_CONFIG'; config: AIConfig }
   | { type: 'UPDATE_TASK'; task: Task }
   | { type: 'CLEAR_MESSAGES' }
-  | { type: 'UPDATE_WORKFLOW'; payload: { id: string; step: number; totalSteps: number; stepName: string } }
-  | { type: 'REMOVE_WORKFLOW'; id: string }
-  | { type: 'SET_CRASH_ALERT'; payload: { instanceId: string; crashReportPath: string; severity: string } | null }
   | { type: 'SET_PI_AGENT'; agent: PiAgent | null };
 
 const STORAGE_KEY = 'bonnext_ai_config';
@@ -70,8 +63,6 @@ const initialState: AIAssistantState = {
   error: '',
   config: loadStoredConfig(),
   tasks: {},
-  activeWorkflows: {},
-  crashAlert: null,
   piAgent: null,
 };
 
@@ -101,17 +92,6 @@ export function aiAssistantReducer(state: AIAssistantState, action: AIAssistantA
       };
     case 'CLEAR_MESSAGES':
       return { ...state, messages: [] };
-    case 'UPDATE_WORKFLOW':
-      return {
-        ...state,
-        activeWorkflows: { ...state.activeWorkflows, [action.payload.id]: action.payload },
-      };
-    case 'REMOVE_WORKFLOW': {
-      const { [action.id]: _, ...rest } = state.activeWorkflows;
-      return { ...state, activeWorkflows: rest };
-    }
-    case 'SET_CRASH_ALERT':
-      return { ...state, crashAlert: action.payload };
     case 'SET_PI_AGENT':
       return { ...state, piAgent: action.agent };
     default:
@@ -129,8 +109,6 @@ const AIAssistantContext = createContext<{
   cancelTask: (taskId: string) => void;
   retryTask: (taskId: string) => void;
   clearMessages: () => void;
-  dismissCrashAlert: () => void;
-  abortWorkflow: (workflowId: string) => void;
   abortAgent: () => void;
 } | null>(null);
 
@@ -158,14 +136,6 @@ export function AIAssistantProvider({ children }: { children: React.ReactNode })
       state.piAgent.clearHistory();
     }
   }, [state.piAgent]);
-
-  const dismissCrashAlert = useCallback(() => {
-    dispatch({ type: 'SET_CRASH_ALERT', payload: null });
-  }, []);
-
-  const abortWorkflow = useCallback(async (workflowId: string) => {
-    try { await workflowApi.abortWorkflow(workflowId); dispatch({ type: 'REMOVE_WORKFLOW', id: workflowId }); } catch { /* ignore */ }
-  }, []);
 
   const abortAgent = useCallback(() => {
     if (state.piAgent) {
@@ -419,33 +389,6 @@ export function AIAssistantProvider({ children }: { children: React.ReactNode })
     return unsubscribe;
   }, []);
 
-  // 延迟注册工作流事件监听：AI 助手非启动必需，避免与关键 IPC 竞争。
-  React.useEffect(() => {
-    const unlisteners: Array<() => void> = [];
-    const timer = setTimeout(() => {
-      (async () => {
-        const u1 = await workflowApi.onWorkflowProgress((e: WorkflowProgressEvent) => {
-          dispatch({ type: 'UPDATE_WORKFLOW', payload: { id: e.workflow_id, step: e.step, totalSteps: e.total_steps, stepName: e.step_name } });
-        });
-        unlisteners.push(u1);
-        const u2 = await workflowApi.onWorkflowComplete((e: WorkflowCompleteEvent) => {
-          dispatch({ type: 'REMOVE_WORKFLOW', id: e.workflow_id });
-          dispatch({ type: 'ADD_MESSAGE', message: { id: nextMessageId(), role: 'assistant', content: e.result === 'success' ? `✅ Workflow completed!${e.instance_id ? ` Instance: ${e.instance_id}` : ''}` : '⚠️ Workflow finished with issues', commands: [], timestamp: Date.now() } });
-        });
-        unlisteners.push(u2);
-        const u3 = await workflowApi.onWorkflowError((e: WorkflowErrorEvent) => {
-          dispatch({ type: 'ADD_MESSAGE', message: { id: nextMessageId(), role: 'assistant', content: `❌ Workflow error (${e.step}): ${e.error}${e.recoverable ? ' — can retry' : ''}`, commands: [], timestamp: Date.now() } });
-        });
-        unlisteners.push(u3);
-        const u4 = await workflowApi.onCrashDetected((e: CrashDetectedEvent) => {
-          dispatch({ type: 'SET_CRASH_ALERT', payload: { instanceId: e.instance_id, crashReportPath: e.crash_report_path, severity: e.severity } });
-        });
-        unlisteners.push(u4);
-      })();
-    }, 5000);
-    return () => { clearTimeout(timer); unlisteners.forEach((fn) => fn()); };
-  }, []);
-
   const contextValue = useMemo(
     () => ({
       state,
@@ -457,11 +400,9 @@ export function AIAssistantProvider({ children }: { children: React.ReactNode })
       cancelTask,
       retryTask,
       clearMessages,
-      dismissCrashAlert,
-      abortWorkflow,
       abortAgent,
     }),
-    [state, sendMessage, togglePanel, setPanelOpen, updateConfig, confirmTask, cancelTask, retryTask, clearMessages, dismissCrashAlert, abortWorkflow, abortAgent],
+    [state, sendMessage, togglePanel, setPanelOpen, updateConfig, confirmTask, cancelTask, retryTask, clearMessages, abortAgent],
   );
 
   return <AIAssistantContext.Provider value={contextValue}>{children}</AIAssistantContext.Provider>;

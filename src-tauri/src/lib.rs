@@ -45,6 +45,7 @@ pub use version::manifest::LatestVersions;
 pub use web_api::WebApiServer;
 
 pub use launch::state::LaunchState;
+pub use mod_compat::{CompatibilityReport, ModRef};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,7 +62,6 @@ pub struct RunningGame {
 }
 
 struct AppState {
-    launch_state: Arc<Mutex<LaunchState>>,
     running_games: Arc<Mutex<HashMap<String, RunningGame>>>,
 }
 
@@ -121,7 +121,7 @@ pub fn run() {
     }
 
     builder
-        .manage(AppState { launch_state: Arc::new(Mutex::new(LaunchState::Idle)), running_games: Arc::new(Mutex::new(HashMap::new())) })
+        .manage(AppState { running_games: Arc::new(Mutex::new(HashMap::new())) })
         .manage(download::queue::DownloadControlState::new())
         .manage(cache::ApiCache::new())
         .manage(commands::cache::PersistentCacheState(Arc::new(parking_lot::Mutex::new(
@@ -131,7 +131,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(tokio::sync::Mutex::new(mod_scanner::scanner::ScanCache::new())))
         .manage({
             let data_dir = platform::paths::get_game_dir();
-            std::sync::Arc::new(mod_scanner::cache_db::ModCacheDb::open(&data_dir).expect("Failed to open database"))
+            std::sync::Arc::new(mod_scanner::cache_db::ModCacheDb::new(&data_dir))
         })
         .manage(commands::plugin_session::SessionStore::new())
         .manage(commands::plugin_install::TrustedKeyStore::new())
@@ -147,15 +147,6 @@ pub fn run() {
             commands::config::get_config,
             commands::config::save_config,
             commands::config::get_active_download_source,
-            commands::config::get_active_shell,
-            commands::config::set_active_shell,
-            commands::shell::scan_custom_shells,
-            commands::shell::import_custom_shell,
-            commands::shell::remove_custom_shell,
-            commands::shell::get_custom_shell_entry,
-            commands::shell::get_custom_shell_css,
-            commands::shell::save_shell_config,
-            commands::shell::load_shell_config,
             commands::misc::find_java,
             commands::misc::find_all_java,
             commands::misc::check_java_version,
@@ -218,6 +209,7 @@ pub fn run() {
             commands::modrinth::get_popular_mods,
             commands::modrinth::get_mod_details,
             commands::modrinth::get_mod_versions,
+            commands::modrinth::check_mod_compatibility,
             commands::modrinth::get_version_by_id,
             commands::modrinth::install_mod,
             commands::modrinth::install_content,
@@ -249,6 +241,7 @@ pub fn run() {
             commands::content::check_content_updates,
             commands::content::check_mod_updates,
             commands::content::bulk_update_content,
+            commands::content::update_installed_content,
             commands::content::pin_mod,
             commands::content::unpin_mod,
             commands::content::is_mod_pinned,

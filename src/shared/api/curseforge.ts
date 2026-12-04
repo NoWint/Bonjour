@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import type { ModResult, ModVersion, ModFile, ModProjectFull } from './types';
+import { parseStructuredError } from './errors';
 
 export const searchCfMods = (
   query: string,
@@ -24,15 +25,26 @@ export const downloadCfMod = async (
   slug?: string,
   versionId?: string,
 ) => {
-  const result = await invoke<string>('download_cf_mod', {
-    fileUrl,
-    filename,
-    instanceId,
-    contentType,
-    sha1,
-    slug,
-    versionId,
-  });
+  const taskId = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `download-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+    detail: { phase: 'started', id: taskId, title: slug || filename, filename, url: fileUrl, slug, instanceId },
+  }));
+  let result: string;
+  try {
+    result = await invoke<string>('download_cf_mod', {
+      fileUrl, filename, instanceId, contentType, sha1, slug, versionId, taskId,
+    });
+  } catch (error) {
+    window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+      detail: { phase: 'finished', id: taskId, error: parseStructuredError(error).message },
+    }));
+    throw error;
+  }
+  window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+    detail: { phase: 'finished', id: taskId },
+  }));
   // 通知插件 EventBus：mod 安装完成（mod-tools 等插件监听此事件）
   void emit('mod:installed', {
     instanceId,

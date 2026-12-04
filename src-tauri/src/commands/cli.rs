@@ -16,6 +16,7 @@ pub async fn cli_launch(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     control: tauri::State<'_, crate::download::queue::DownloadControlState>,
+    crash_watchers: tauri::State<'_, crate::crash_watcher::CrashWatcherState>,
     instance_id: String,
 ) -> Result<(), LauncherError> {
     let inst = instance::manager::get_instance(&instance_id)?
@@ -28,38 +29,18 @@ pub async fn cli_launch(
         .and_then(|s| s.get_active().cloned())
         .ok_or_else(|| LauncherError::AuthFailed("No active account".to_string()))?;
 
-    let access_token = match auth::token_store::ensure_fresh_token().await {
-        Ok(Some(fresh)) => fresh,
-        Ok(None) => account.access_token.clone(),
-        Err(e) => {
-            tracing::warn!("Token refresh failed, using existing: {}", e);
-            account.access_token.clone()
-        }
-    };
-
-    let user_type = if account.account_type == "microsoft" {
-        "msa"
-    } else {
-        "mojang"
-    }
-    .to_string();
-
-    crate::commands::launch::launch_game_inner(
-        app,
-        state.launch_state.clone(),
-        state.running_games.clone(),
+    crate::commands::launch::launch_game(
+        app, state, control, crash_watchers,
         inst.version_id,
         inst.version_url,
         account.username,
         account.uuid,
-        access_token,
-        user_type,
+        account.access_token,
         Some(inst.max_memory),
         Some(inst.min_memory),
         inst.java_path,
         inst.jvm_args,
         Some(instance_id),
-        &control,
     )
     .await
 }

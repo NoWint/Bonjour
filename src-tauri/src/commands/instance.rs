@@ -248,19 +248,23 @@ pub async fn list_instances() -> Result<Vec<instance::manager::GameInstance>, La
 
 #[tauri::command]
 pub async fn create_instance(app: tauri::AppHandle, instance: instance::manager::GameInstance) -> Result<(), LauncherError> {
-    instance::manager::create_instance(&instance)?;
+    tokio::task::spawn_blocking(move || instance::manager::create_instance(&instance)).await??;
     crate::commands::achievement::try_unlock_achievement(&app, "create_instance");
     Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_instance(id: String) -> Result<(), LauncherError> {
-    instance::manager::delete_instance(&id)
+pub async fn delete_instance(
+    id: String,
+    crash_watchers: tauri::State<'_, crate::crash_watcher::CrashWatcherState>,
+) -> Result<(), LauncherError> {
+    crate::crash_watcher::stop_crash_watcher(&crash_watchers, &id).await?;
+    tokio::task::spawn_blocking(move || instance::manager::delete_instance(&id)).await?
 }
 
 #[tauri::command]
 pub async fn update_instance(instance: instance::manager::GameInstance) -> Result<(), LauncherError> {
-    instance::manager::update_instance(&instance)
+    tokio::task::spawn_blocking(move || instance::manager::update_instance(&instance)).await?
 }
 
 #[tauri::command]

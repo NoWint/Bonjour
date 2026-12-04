@@ -52,7 +52,6 @@ import WindowEffectsSection from './WindowEffectsSection';
 import DownloadSection from './DownloadSection';
 import NetworkSection from './NetworkSection';
 import AccessibilitySection from './AccessibilitySection';
-import DiscordSection from './DiscordSection';
 import SkinStationSection from './SkinStationSection';
 import AISection from './AISection';
 import AchievementDisplay from '../../components/ui/AchievementDisplay';
@@ -130,6 +129,7 @@ export default function SettingsPage() {
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [deletingVersion, setDeletingVersion] = useState<string | null>(null);
   const [confirmDeleteVersion, setConfirmDeleteVersion] = useState<string | null>(null);
+  const [confirmReload, setConfirmReload] = useState(false);
   const [fileManagementGameDir, setFileManagementGameDir] = useState<string>('');
   const [securityScore, setSecurityScore] = useState(40);
   const [encryptionStatus, setEncryptionStatus] = useState<{ encrypted: boolean; plain: boolean }>({
@@ -391,7 +391,6 @@ export default function SettingsPage() {
     'sec-hardware': [t('settings.hardware'), 'hardware', 'cpu', 'gpu', 'system'],
     'sec-download': [t('settings.download'), 'download', 'source', 'mirror', 'bmclapi', 'mcbbs', 'speed', 'priority'],
     'sec-network': [t('settings.network') || 'Network', 'network', 'github', 'proxy', 'git', 'mirror', 'gh-proxy'],
-    'sec-discord': [t('settings.discord'), 'discord', 'rpc', 'rich presence'],
     'sec-accessibility': [t('settings.accessibility'), 'accessibility', 'colorblind', 'a11y'],
     'sec-screenshots': [t('settings.screenshots'), 'screenshot', 'capture'],
     'sec-security-overview': [t('settings.securityOverview'), 'security', 'score'],
@@ -462,7 +461,7 @@ export default function SettingsPage() {
       {
         id: 'social',
         label: t('settings.nav.social'),
-        sectionIds: ['sec-discord', 'sec-accessibility', 'sec-screenshots'],
+        sectionIds: ['sec-accessibility', 'sec-screenshots'],
       },
       {
         id: 'security',
@@ -636,11 +635,7 @@ export default function SettingsPage() {
           <Button
             variant="primary"
             size="sm"
-            onClick={() => {
-              if (window.confirm(t('settings.troubleshoot.confirmReload'))) {
-                window.location.reload();
-              }
-            }}
+            onClick={() => setConfirmReload(true)}
           >
             {t('settings.troubleshoot.reloadApp')}
           </Button>
@@ -1357,8 +1352,6 @@ export default function SettingsPage() {
       <FontCustomizationSection t={t} />
       <AccessibilitySection t={t} />
       <WindowEffectsSection t={t} />
-      <DiscordSection t={t} />
-
       <SectionCard id="sec-screenshots" title={t('settings.screenshots')}>
         <SettingRow label={t('settings.screenshotsSelectInstance')}>
           <div style={{ minWidth: 200 }}>
@@ -1861,6 +1854,20 @@ export default function SettingsPage() {
           {t('settings.joinQQGroup')}
         </a>
       </div>
+
+      <Modal
+        open={confirmReload}
+        title={t('settings.troubleshoot.reloadApp')}
+        onClose={() => setConfirmReload(false)}
+        actions={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setConfirmReload(false)}>{t('common.cancel')}</Button>
+            <Button variant="primary" size="sm" onClick={() => window.location.reload()}>{t('common.confirm')}</Button>
+          </>
+        }
+      >
+        <p>{t('settings.troubleshoot.confirmReload')}</p>
+      </Modal>
 
       {confirmDeleteVersion && (
         <Modal

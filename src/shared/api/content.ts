@@ -1,4 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
+
+export const updateInstalledContent = (instanceId: string, filename: string, versionId: string) =>
+  invoke<void>('update_installed_content', { instanceId, filename, versionId });
 import type {
   InstalledModInfo,
   WorldInfo,

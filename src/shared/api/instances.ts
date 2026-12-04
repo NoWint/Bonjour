@@ -20,9 +20,6 @@ export const checkJavaVersion = (javaPath: string) => invoke<number | null>('che
 export const listInstances = () => cachedInvoke('instances', () => invoke<GameInstance[]>('list_instances'));
 export const createInstance = (instance: GameInstance) => invoke<void>('create_instance', { instance });
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id });
-export const softDeleteInstance = (id: string) => invoke<void>('soft_delete_instance', { id });
-export const restoreInstance = (id: string) => invoke<GameInstance>('restore_instance', { id });
-export const cleanupTrash = () => invoke<number>('cleanup_trash');
 export const updateInstance = (instance: GameInstance) => invoke<void>('update_instance', { instance });
 export const getInstance = (id: string) => invoke<GameInstance | null>('get_instance', { id });
 export const openFolder = (path: string) => invoke<void>('open_folder', { path });
@@ -59,32 +56,6 @@ export const launchGame = (
     javaPath,
     jvmArgs,
     instanceId,
-  });
-export const debugLaunch = (
-  versionId: string,
-  versionUrl: string,
-  username: string,
-  uuid: string,
-  accessToken: string,
-  maxMemory?: number,
-  minMemory?: number,
-  javaPath?: string,
-  jvmArgs?: string,
-  instanceId?: string,
-  debugPort?: number,
-) =>
-  invoke<void>('debug_launch', {
-    versionId,
-    versionUrl,
-    username,
-    uuid,
-    accessToken,
-    maxMemory,
-    minMemory,
-    javaPath,
-    jvmArgs,
-    instanceId,
-    debugPort,
   });
 export const duplicateInstance = (instanceId: string, newName: string) =>
   invoke<GameInstance>('duplicate_instance', { id: instanceId, newName });

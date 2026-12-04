@@ -120,6 +120,17 @@ pub async fn refresh_microsoft_token(
         .json()
         .await?;
 
+    finish_microsoft_refresh(resp, refresh_token, async |access_token: &str| {
+        super::microsoft::exchange_minecraft_session(client, access_token).await
+    })
+    .await
+}
+
+async fn finish_microsoft_refresh(
+    resp: serde_json::Value,
+    refresh_token: &str,
+    exchange: impl AsyncFnOnce(&str) -> Result<(String, Option<u64>), LauncherError>,
+) -> Result<(String, String, Option<u64>), LauncherError> {
     let access_token = resp["access_token"]
         .as_str()
         .ok_or_else(|| LauncherError::AuthFailed("Missing access_token in refresh".to_string()))?;
@@ -127,15 +138,12 @@ pub async fn refresh_microsoft_token(
         .as_str()
         .unwrap_or(refresh_token)
         .to_string();
-    // 读取响应的 expires_in（秒），供调用方动态计算过期时间，
-    // 而非硬编码 50 分钟。微软通常返回 3600，但不应假设。
-    let expires_in = resp["expires_in"].as_u64();
-
-    Ok((access_token.to_string(), new_refresh_token, expires_in))
+    let (minecraft_token, expires_in) = exchange(access_token).await?;
+    Ok((minecraft_token, new_refresh_token, expires_in))
 }
 
 pub async fn ensure_fresh_token() -> Result<Option<String>, LauncherError> {
-    let (account_type, access_token, refresh_token, yggdrasil_server_url, yggdrasil_client_token, expires_at) = {
+    let (account_id, account_type, access_token, refresh_token, yggdrasil_server_url, yggdrasil_client_token, expires_at) = {
         let _lock = STORE_LOCK.lock();
         let store = AccountStore::load()?;
         let active_id = match store.active_account_id {
@@ -144,6 +152,7 @@ pub async fn ensure_fresh_token() -> Result<Option<String>, LauncherError> {
         };
         match store.accounts.iter().find(|a| a.id == active_id) {
             Some(acct) => (
+                acct.id.clone(),
                 acct.account_type.clone(),
                 acct.access_token.clone(),
                 acct.refresh_token.clone(),
@@ -177,17 +186,17 @@ pub async fn ensure_fresh_token() -> Result<Option<String>, LauncherError> {
             let (new_access, new_refresh, expires_in) = refresh_microsoft_token(&rt).await?;
             let _lock = STORE_LOCK.lock();
             let mut store = AccountStore::load()?;
-            let active_id = store.active_account_id.clone().unwrap_or_default();
-            if let Some(ref mut acct) = store.accounts.iter_mut().find(|a| a.id == active_id) {
-                acct.access_token = new_access.clone();
-                acct.refresh_token = Some(new_refresh);
-                let now = chrono::Utc::now();
-                // 用响应 expires_in 动态计算过期时间，留 10 分钟刷新余量；
-                // 缺失时回退 50 分钟（保守默认），不再无条件硬编码。
-                let ttl_seconds = expires_in.unwrap_or(3000).saturating_sub(600);
-                acct.expires_at = Some((now + chrono::Duration::seconds(ttl_seconds as i64)).to_rfc3339());
-                store.save()?;
-            }
+            let acct = refresh_target(&mut store, &account_id, &access_token)?;
+            acct.access_token = new_access.clone();
+            acct.refresh_token = Some(new_refresh);
+            let now = chrono::Utc::now();
+            let expires_at = expires_in
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .and_then(chrono::Duration::try_seconds)
+                .and_then(|ttl| now.checked_add_signed(ttl))
+                .unwrap_or_else(|| now + chrono::Duration::minutes(50));
+            acct.expires_at = Some(expires_at.to_rfc3339());
+            store.save()?;
             Ok(Some(new_access))
         }
         "yggdrasil" => {
@@ -203,18 +212,16 @@ pub async fn ensure_fresh_token() -> Result<Option<String>, LauncherError> {
                 Ok((new_access, new_client_token, new_profile)) => {
                     let _lock = STORE_LOCK.lock();
                     let mut store = AccountStore::load()?;
-                    let active_id = store.active_account_id.clone().unwrap_or_default();
-                    if let Some(ref mut acct) = store.accounts.iter_mut().find(|a| a.id == active_id) {
-                        acct.access_token = new_access.clone();
-                        acct.yggdrasil_client_token = Some(new_client_token);
-                        if let Some(p) = new_profile {
-                            acct.username = p.name;
-                            acct.yggdrasil_selected_profile = Some(p.id);
-                        }
-                        let now = chrono::Utc::now();
-                        acct.expires_at = Some((now + chrono::Duration::hours(24)).to_rfc3339());
-                        store.save()?;
+                    let acct = refresh_target(&mut store, &account_id, &access_token)?;
+                    acct.access_token = new_access.clone();
+                    acct.yggdrasil_client_token = Some(new_client_token);
+                    if let Some(p) = new_profile {
+                        acct.username = p.name;
+                        acct.yggdrasil_selected_profile = Some(p.id);
                     }
+                    let now = chrono::Utc::now();
+                    acct.expires_at = Some((now + chrono::Duration::hours(24)).to_rfc3339());
+                    store.save()?;
                     Ok(Some(new_access))
                 }
                 Err(e) => {
@@ -225,4 +232,17 @@ pub async fn ensure_fresh_token() -> Result<Option<String>, LauncherError> {
         }
         _ => Ok(None),
     }
+}
+
+fn refresh_target<'a>(
+    store: &'a mut AccountStore,
+    account_id: &str,
+    access_token: &str,
+) -> Result<&'a mut StoredAccount, LauncherError> {
+    if store.active_account_id.as_deref() != Some(account_id) {
+        return Err(LauncherError::AuthSessionChanged);
+    }
+    store.accounts.iter_mut()
+        .find(|account| account.id == account_id && account.access_token == access_token)
+        .ok_or(LauncherError::AuthSessionChanged)
 }

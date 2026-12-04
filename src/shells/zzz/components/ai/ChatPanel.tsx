@@ -1,15 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../../../../shared/i18n';
-import { logger } from '../../../../shared/utils/logger';
 import { useAIAssistant } from '../../../../shared/stores/aiAssistantStore';
 import { ChatMessage } from './ChatMessage';
-import { ModpackPreview } from './ModpackPreview';
-import { WorkflowProgress } from './WorkflowProgress';
-import { CrashAnalysisPanel } from './CrashAnalysisPanel';
 import { ConfirmDialog } from './ConfirmDialog';
-import { workflowApi } from '../../../../shared/api/workflow';
-import type { ModpackPlan } from '../../../../shared/ai/types';
 import { Icon } from '../ui/Icon';
 import type { IconName } from '../ui/Icon';
 import styles from './ChatPanel.module.css';
@@ -17,7 +11,7 @@ import styles from './ChatPanel.module.css';
 export const ChatPanel: React.FC = () => {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { state, sendMessage, setPanelOpen, confirmTask, cancelTask, retryTask, clearMessages, dismissCrashAlert, abortWorkflow, abortAgent } = useAIAssistant();
+  const { state, sendMessage, setPanelOpen, confirmTask, cancelTask, retryTask, clearMessages, abortAgent } = useAIAssistant();
 
   const SUGGESTIONS: Array<{ text: string; icon: IconName }> = [
     { text: t('ai.suggestion.crash'), icon: 'search' },
@@ -28,20 +22,12 @@ export const ChatPanel: React.FC = () => {
     { text: t('ai.suggestion.search'), icon: 'cube' },
   ];
   const [input, setInput] = useState('');
-  const [pendingPlan, setPendingPlan] = useState<ModpackPlan | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [state.messages]);
-
-  // 崩溃告警出现时自动打开 AI 面板,确保用户可见
-  useEffect(() => {
-    if (state.crashAlert && !state.isOpen) {
-      setPanelOpen(true);
-    }
-  }, [state.crashAlert, state.isOpen, setPanelOpen]);
 
   const handleSend = async () => {
     if (!input.trim() || state.isLoading) return;
@@ -144,48 +130,6 @@ export const ChatPanel: React.FC = () => {
           ))}
           <div ref={messagesEndRef} />
         </div>
-
-        {Object.keys(state.activeWorkflows).length > 0 && (
-          <div className={styles.controlsCard__workflows}>
-            {Object.values(state.activeWorkflows).map((wf) => (
-              <WorkflowProgress
-                key={wf.id}
-                workflowId={wf.id}
-                step={wf.step}
-                totalSteps={wf.totalSteps}
-                stepName={wf.stepName}
-                status="running"
-                onAbort={abortWorkflow}
-                onRetry={() => {}}
-              />
-            ))}
-          </div>
-        )}
-
-        {pendingPlan && (
-          <ModpackPreview
-            plan={pendingPlan}
-            onInstall={async (plan) => {
-              try { await workflowApi.executeModpackPlan(plan); }
-              catch (e) { logger.error('Modpack plan execution failed:', e); }
-              setPendingPlan(null);
-            }}
-            onCancel={() => setPendingPlan(null)}
-          />
-        )}
-
-        {state.crashAlert && (
-          <CrashAnalysisPanel
-            instanceId={state.crashAlert.instanceId}
-            crashReportPath={state.crashAlert.crashReportPath}
-            severity={state.crashAlert.severity}
-            onFix={(instanceId, crashReportPath) => {
-              sendMessage(`Analyze and fix the crash for instance ${instanceId}. The crash report is at ${crashReportPath}. Apply the fix automatically.`);
-              dismissCrashAlert();
-            }}
-            onDismiss={dismissCrashAlert}
-          />
-        )}
 
         {state.error && <div className={styles.controlsCard__error}>{state.error}</div>}
 

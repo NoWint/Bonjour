@@ -25,7 +25,6 @@ pub mod server_ping;
 pub mod url_config;
 pub mod mod_watcher;
 pub mod cache;
-pub mod shell;
 pub mod plugin_proxy;
 pub mod plugin_session;
 pub mod plugin_install;

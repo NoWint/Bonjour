@@ -161,24 +161,14 @@ const COMMAND_PERMISSION_MAP: Record<string, string> = {
   // ===== core:config:read =====
   get_config: 'core:config:read',
   get_active_download_source: 'core:config:read',
-  get_active_shell: 'core:config:read',
   get_url_config: 'core:config:read',
   get_download_schedule_config: 'core:config:read',
 
   // ===== core:config:write =====
   save_config: 'core:config:write',
-  set_active_shell: 'core:config:write',
   set_git_proxy: 'core:config:write',
   set_download_schedule_config: 'core:config:write',
 
-  // ===== core:shell =====
-  scan_custom_shells: 'core:shell',
-  import_custom_shell: 'core:shell',
-  remove_custom_shell: 'core:shell',
-  get_custom_shell_entry: 'core:shell',
-  get_custom_shell_css: 'core:shell',
-  save_shell_config: 'core:shell',
-  load_shell_config: 'core:shell',
 
   // ===== core:instances:read =====
   list_instances: 'core:instances:read',

@@ -38,6 +38,15 @@ pub async fn start_crash_watcher(
         mc_dir.join("crash-reports"),
         mc_dir.join("logs"),
     ];
+    let dirs_to_create = dirs_to_watch.clone();
+    tokio::task::spawn_blocking(move || {
+        for dir in dirs_to_create {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .await
+    .map_err(|error| LauncherError::CrashWatcherError(error.to_string()))??;
 
     let app_handle = app.clone();
     let iid = instance_id.to_string();
@@ -69,17 +78,13 @@ pub async fn start_crash_watcher(
     .map_err(|e| LauncherError::CrashWatcherError(format!("Failed to create watcher: {}", e)))?;
 
     for dir in &dirs_to_watch {
-        if dir.exists() {
-            watcher
-                .watch(dir, RecursiveMode::NonRecursive)
-                .map_err(|e| {
-                    LauncherError::CrashWatcherError(format!(
-                        "Failed to watch directory {}: {}",
-                        dir.display(),
-                        e
-                    ))
-                })?;
-        }
+        watcher.watch(dir, RecursiveMode::NonRecursive).map_err(|e| {
+            LauncherError::CrashWatcherError(format!(
+                "Failed to watch directory {}: {}",
+                dir.display(),
+                e
+            ))
+        })?;
     }
 
     watchers.insert(instance_id.to_string(), watcher);
@@ -92,8 +97,8 @@ pub async fn stop_crash_watcher(
     instance_id: &str,
 ) -> Result<(), LauncherError> {
     let mut watchers = state.watchers.lock().await;
-    if let Some(mut watcher) = watchers.remove(instance_id) {
-        watcher.unwatch(PathBuf::from(".").as_path()).ok();
+    if let Some(watcher) = watchers.remove(instance_id) {
+        drop(watcher);
         tracing::info!("Crash watcher stopped for instance {}", instance_id);
     }
     Ok(())

@@ -664,10 +664,20 @@ pub async fn download_content_file(
     content_type: &str,
     sha1_hash: Option<&str>,
 ) -> Result<String, LauncherError> {
-    download_content_file_with_progress(file_url, filename, instance_id, content_type, sha1_hash, None, None).await
+    download_content_file_controlled(
+        file_url,
+        filename,
+        instance_id,
+        content_type,
+        sha1_hash,
+        None,
+        None,
+        &crate::download::queue::DownloadControlState::new(),
+        "",
+    ).await
 }
 
-pub async fn download_content_file_with_progress(
+pub async fn download_content_file_controlled(
     file_url: &str,
     filename: &str,
     instance_id: &str,
@@ -675,17 +685,27 @@ pub async fn download_content_file_with_progress(
     sha1_hash: Option<&str>,
     slug: Option<&str>,
     app: Option<&tauri::AppHandle>,
+    control: &crate::download::queue::DownloadControlState,
+    task_id: &str,
 ) -> Result<String, LauncherError> {
+    let instance_id = crate::security::sanitizer::sanitize_filename(instance_id)?;
+    if !task_id.is_empty() && control.is_cancelled(task_id) {
+        control.clear_cancelled(task_id);
+        return Err(LauncherError::DownloadFailed("cancelled".into()));
+    }
+    let filename = crate::security::sanitizer::sanitize_filename(filename)?;
     let target_dir = match content_type {
-        "resourcepack" => crate::platform::paths::get_instance_resourcepacks_dir(instance_id),
-        "shader" => crate::platform::paths::get_instance_shaderpacks_dir(instance_id),
-        _ => crate::platform::paths::get_instance_mods_dir(instance_id),
+        "resourcepack" => crate::platform::paths::get_instance_resourcepacks_dir(&instance_id),
+        "shader" => crate::platform::paths::get_instance_shaderpacks_dir(&instance_id),
+        _ => crate::platform::paths::get_instance_mods_dir(&instance_id),
     };
     tokio::fs::create_dir_all(&target_dir).await?;
-    let target_path = target_dir.join(filename);
-
+    let target_path = target_dir.join(&filename);
     let client = http_client::build_download_client();
-    let response = client.get(file_url).send().await?.error_for_status()?;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(30), client.get(file_url).send())
+        .await
+        .map_err(|_| LauncherError::DownloadFailed("Download server did not respond".into()))??
+        .error_for_status()?;
 
     let total_size: u64 = response
         .headers()
@@ -694,11 +714,15 @@ pub async fn download_content_file_with_progress(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    if let Some(parent) = target_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let mut file = tokio::io::BufWriter::new(tokio::fs::File::create(&target_path).await?);
+    let (file_handle, temporary_path) = tokio::task::spawn_blocking(move || {
+        tempfile::Builder::new()
+            .prefix(".bonnext-")
+            .suffix(".part")
+            .tempfile_in(target_dir)
+            .map(tempfile::NamedTempFile::into_parts)
+    })
+    .await??;
+    let mut file = tokio::io::BufWriter::new(tokio::fs::File::from_std(file_handle));
     let mut stream = response.bytes_stream();
     use futures_util::StreamExt;
     use sha1::{Digest, Sha1};
@@ -707,13 +731,35 @@ pub async fn download_content_file_with_progress(
     let mut downloaded: u64 = 0;
     let start_time = std::time::Instant::now();
     let mut last_emit = std::time::Instant::now();
+    let mut last_data = std::time::Instant::now();
 
-    while let Some(chunk_result) = stream.next().await {
+    loop {
+        if !task_id.is_empty() && control.is_cancelled(task_id) {
+            return Err(LauncherError::DownloadFailed("cancelled".into()));
+        }
+        if control.is_paused() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            last_data = std::time::Instant::now();
+            continue;
+        }
+        let next = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            stream.next(),
+        ).await;
+        let chunk_result = match next {
+            Err(_) if last_data.elapsed() < std::time::Duration::from_secs(30) => continue,
+            Err(_) => {
+                return Err(LauncherError::DownloadFailed("download stalled for 30 seconds".into()));
+            }
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
         let chunk = chunk_result?;
+        last_data = std::time::Instant::now();
         if let Some(ref mut h) = hasher {
             h.update(&chunk);
         }
-        tokio::io::copy(&mut &chunk[..], &mut file).await?;
+        file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
 
         if let Some(app_handle) = app {
@@ -735,6 +781,8 @@ pub async fn download_content_file_with_progress(
                     "content-download-progress",
                     serde_json::json!({
                         "filename": filename,
+                        "task_id": task_id,
+                        "instance_id": instance_id,
                         "slug": slug.unwrap_or(""),
                         "bytes_downloaded": downloaded,
                         "total": total_size,
@@ -750,12 +798,32 @@ pub async fn download_content_file_with_progress(
     }
 
     file.flush().await?;
+    drop(file);
+
+    if let (Some(expected_sha1), Some(h)) = (sha1_hash, hasher) {
+        let actual = hex::encode(h.finalize());
+        if !actual.eq_ignore_ascii_case(expected_sha1) {
+            return Err(LauncherError::Sha1Mismatch(format!(
+                "File {} expected SHA1 {} but got {}",
+                filename, expected_sha1, actual
+            )));
+        }
+    }
+
+    if !task_id.is_empty() && control.is_cancelled(task_id) {
+        return Err(LauncherError::DownloadFailed("cancelled".into()));
+    }
+    let final_path = target_path.clone();
+    tokio::task::spawn_blocking(move || temporary_path.persist(final_path).map_err(|error| error.error))
+        .await??;
 
     if let Some(app_handle) = app {
         let _ = app_handle.emit(
             "content-download-progress",
             serde_json::json!({
                 "filename": filename,
+                "task_id": task_id,
+                "instance_id": instance_id,
                 "slug": slug.unwrap_or(""),
                 "bytes_downloaded": downloaded,
                 "total": total_size,
@@ -765,17 +833,6 @@ pub async fn download_content_file_with_progress(
                 "finished": true,
             }),
         );
-    }
-
-    if let (Some(expected_sha1), Some(h)) = (sha1_hash, hasher) {
-        let actual = hex::encode(h.finalize());
-        if !actual.eq_ignore_ascii_case(expected_sha1) {
-            let _ = tokio::fs::remove_file(&target_path).await;
-            return Err(LauncherError::Sha1Mismatch(format!(
-                "File {} expected SHA1 {} but got {}",
-                filename, expected_sha1, actual
-            )));
-        }
     }
 
     tracing::info!("Content downloaded: {} -> {}", filename, target_path.display());

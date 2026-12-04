@@ -7,7 +7,6 @@ import { formatSize, formatNum } from '../../../shared/utils/format';
 import { api, type ModProjectFull, type ModVersion, type ModResult } from '../../../shared/api';
 import { useInstances } from '../../../shared/stores/instanceStore';
 import { useToast } from '../../../shared/stores/toastStore';
-import { useDownloads } from '../../../shared/stores/downloadStore';
 import { useI18n } from '../../../shared/i18n';
 import { Button, Badge, StatBadge, StatusDot, Tabs } from '../components/ui';
 import { Icon } from '../components/ui/Icon';
@@ -107,7 +106,6 @@ export default function ContentDetailPage() {
 
   const { t } = useI18n();
   const { addToast } = useToast();
-  const { addTask, updateTask } = useDownloads();
 
   const instances = instState.instances;
 
@@ -750,15 +748,6 @@ export default function ContentDetailPage() {
                           skipped++;
                           continue;
                         }
-                        const taskId = `${dep.project.slug}-${Date.now()}`;
-                        addTask({
-                          id: taskId,
-                          title: dep.project.title,
-                          filename: dep.file.filename,
-                          status: 'pending',
-                          startedAt: Date.now(),
-                        });
-                        updateTask(taskId, 'downloading');
                         try {
                           if (parsed.source === 'curseforge') {
                             await api.downloadCfMod(
@@ -782,10 +771,8 @@ export default function ContentDetailPage() {
                               parsed.source,
                             );
                           }
-                          updateTask(taskId, 'complete');
                           installed++;
                         } catch (e) {
-                          updateTask(taskId, 'failed', e instanceof Error ? e.message : String(e));
                           failed++;
                         }
                       }

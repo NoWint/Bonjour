@@ -1,12 +1,13 @@
-import React, { useEffect, useCallback, useRef } from 'react';
+import React, { useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import styles from './Modal.module.css';
 
 const FOCUSABLE_SELECTORS = [
   'a[href]',
   'button:not([disabled])',
-  'textarea',
-  'input',
-  'select',
+  'textarea:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
@@ -63,6 +64,8 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const modalIdRef = useRef(Math.random().toString(36).slice(2));
   const titleId = `modal-title-${modalIdRef.current}`;
+  const top = useSyncExternalStore(subscribeStack, () => isTopModal(modalIdRef.current));
+  const depth = useSyncExternalStore(subscribeStack, () => modalDepth(modalIdRef.current));
 
   const getFocusableElements = useCallback((): HTMLElement[] => {
     if (!modalRef.current) return [];
@@ -70,10 +73,6 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
   }, []);
 
   const handleClose = useCallback(() => {
-    if (previousFocusRef.current) {
-      previousFocusRef.current.focus();
-      previousFocusRef.current = null;
-    }
     onClose();
   }, [onClose]);
 
@@ -111,14 +110,15 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
   );
 
   useEffect(() => {
-    if (open) {
-      previousFocusRef.current = document.activeElement as HTMLElement;
-      pushModal(modalIdRef.current);
-    }
+    if (!open) return;
+    const id = modalIdRef.current;
+    previousFocusRef.current = document.activeElement as HTMLElement;
+    pushModal(id);
     return () => {
-      if (open) {
-        popModal(modalIdRef.current);
-      }
+      const wasTop = isTopModal(id);
+      popModal(id);
+      if (wasTop && previousFocusRef.current?.isConnected) previousFocusRef.current.focus();
+      previousFocusRef.current = null;
     };
   }, [open]);
 
@@ -128,20 +128,12 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
   }, [handleKeyDown]);
 
   useEffect(() => {
-    if (open && isTopModal(modalIdRef.current)) {
-      requestAnimationFrame(() => {
-        const focusable = getFocusableElements();
-        if (focusable.length > 0) focusable[0].focus();
-      });
-    }
-  }, [open, getFocusableElements]);
-
-  useEffect(() => {
-    if (!open && previousFocusRef.current) {
-      previousFocusRef.current.focus();
-      previousFocusRef.current = null;
-    }
-  }, [open]);
+    if (!open || !top || modalRef.current?.contains(document.activeElement)) return;
+    const frame = requestAnimationFrame(() => {
+      (getFocusableElements()[0] ?? modalRef.current)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, top, getFocusableElements]);
 
   useEffect(() => {
     if (!open) return;
@@ -163,18 +155,17 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
 
   if (!open) return null;
 
-  const top = isTopModal(modalIdRef.current);
-  const depth = modalDepth(modalIdRef.current);
   const zIndex = 200 + depth * 10;
 
-  return (
+  return createPortal(
     <div className={styles.overlay} style={{ zIndex }} onClick={top ? handleClose : undefined} aria-hidden={!top}>
       <div
         ref={modalRef}
         className={styles.modal}
         role="dialog"
-        aria-modal="true"
+        aria-modal={top}
         aria-labelledby={titleId}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className={styles.title} id={titleId}>
@@ -183,6 +174,7 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, children, ac
         <div className={styles.body}>{children}</div>
         {actions && <div className={styles.actions}>{actions}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

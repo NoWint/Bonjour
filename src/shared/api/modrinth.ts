@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import type { ModResult, ModVersion, ModProjectFull, OptimizationPreset } from './types';
+import { parseStructuredError } from './errors';
 
 export const searchMods = (query: string, gameVersion?: string, loader?: string, limit?: number, offset?: number) =>
   invoke<[ModResult[], number]>('search_mods', { query, gameVersion, loader, limit, offset });
@@ -26,16 +27,26 @@ export const installContent = async (
   versionId?: string,
   source?: string,
 ) => {
-  const result = await invoke<string>('install_content', {
-    fileUrl,
-    filename,
-    instanceId,
-    contentType,
-    sha1,
-    slug,
-    versionId,
-    source,
-  });
+  const taskId = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `download-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+    detail: { phase: 'started', id: taskId, title: slug || filename, filename, url: fileUrl, slug, instanceId },
+  }));
+  let result: string;
+  try {
+    result = await invoke<string>('install_content', {
+      fileUrl, filename, instanceId, contentType, sha1, slug, versionId, source, taskId,
+    });
+  } catch (error) {
+    window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+      detail: { phase: 'finished', id: taskId, error: parseStructuredError(error).message },
+    }));
+    throw error;
+  }
+  window.dispatchEvent(new CustomEvent('bonnext:content-download-task', {
+    detail: { phase: 'finished', id: taskId },
+  }));
   void emit('mod:installed', {
     instanceId,
     filename,
@@ -67,4 +78,3 @@ export const getTrendingContent = (projectType?: string, gameVersion?: string, l
   invoke<ModResult[]>('get_trending_content', { projectType, gameVersion, limit });
 export const getRecentlyUpdated = (projectType?: string, limit?: number) =>
   invoke<ModResult[]>('get_recently_updated', { projectType, limit });
-export const batchGetProjects = (ids: string[]) => invoke<ModProjectFull[]>('batch_get_projects', { ids });

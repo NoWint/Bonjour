@@ -7,7 +7,6 @@ import { registerBuiltinComponents } from '../builtins/_registry';
 import type {
   DownloadProgressEvent,
   ContentDownloadProgress,
-  WorkflowCompleteEvent,
 } from '../../shared/api/types';
 
 interface PluginProviderContext {
@@ -130,11 +129,6 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
           slug: payload.slug,
         });
       }
-    });
-
-    // 工作流完成 → workflow:completed
-    bridge<WorkflowCompleteEvent>('workflow:complete', (payload) => {
-      manager.emitEvent('workflow:completed', payload);
     });
 
     // 崩溃监视器检测到崩溃报告 → instance:crashed

@@ -1,16 +1,23 @@
 import type { DownloadState, DownloadAction } from './downloadTypes';
 
+function isTerminal(status: DownloadState['tasks'][number]['status']) {
+  return status === 'complete' || status === 'failed' || status === 'cancelled';
+}
+
 export function downloadReducer(state: DownloadState, action: DownloadAction): DownloadState {
   switch (action.type) {
-    case 'ADD_TASK':
-      return { tasks: [action.task, ...state.tasks.slice(0, 49)] };
+    case 'ADD_TASK': {
+      let finished = 0;
+      return { tasks: [action.task, ...state.tasks.filter((task) => !isTerminal(task.status) || finished++ < 49)] };
+    }
     case 'UPDATE_TASK':
       return {
         tasks: state.tasks.map((t) =>
-          t.id === action.id
+          t.id === action.id && !isTerminal(t.status)
             ? {
                 ...t,
-                status: action.status,
+                status: !isTerminal(action.status) && (t.status === 'paused' || t.status === 'cancelling')
+                  ? t.status : action.status,
                 ...(action.error !== undefined ? { error: action.error } : {}),
                 ...(action.progress !== undefined ? { progress: action.progress } : {}),
                 ...(action.speed !== undefined ? { speed: action.speed } : {}),
@@ -37,13 +44,13 @@ export function downloadReducer(state: DownloadState, action: DownloadAction): D
       return {
         tasks: state.tasks.map((t) =>
           t.id === action.id && (t.status === 'downloading' || t.status === 'paused' || t.status === 'pending')
-            ? { ...t, status: 'cancelled' as const }
+            ? { ...t, status: 'cancelling' as const }
             : t,
         ),
       };
     case 'CLEAR_COMPLETED':
       return {
-        tasks: state.tasks.filter((t) => t.status === 'pending' || t.status === 'downloading' || t.status === 'paused'),
+        tasks: state.tasks.filter((task) => !isTerminal(task.status)),
       };
     default:
       return state;

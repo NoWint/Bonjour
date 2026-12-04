@@ -490,7 +490,11 @@ pub async fn download_mod_file(
     sha1_hash: Option<&str>,
     slug: Option<&str>,
     app: Option<&tauri::AppHandle>,
+    control: &crate::download::queue::DownloadControlState,
+    task_id: &str,
 ) -> Result<String, LauncherError> {
     let ct = content_type.unwrap_or("mod");
-    crate::modrinth::download_content_file_with_progress(file_url, filename, instance_id, ct, sha1_hash, slug, app).await
+    crate::modrinth::download_content_file_controlled(
+        file_url, filename, instance_id, ct, sha1_hash, slug, app, control, task_id,
+    ).await
 }

@@ -121,6 +121,7 @@ pub async fn quick_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     control: tauri::State<'_, DownloadControlState>,
+    crash_watchers: tauri::State<'_, crate::crash_watcher::CrashWatcherState>,
 ) -> Result<(), LauncherError> {
     let versions = version::manifest::fetch_versions_sorted().await?;
     let latest_release = versions.iter()
@@ -135,7 +136,7 @@ pub async fn quick_start(
 
     crate::commands::launch::download_version(app.clone(), latest_release.id.clone(), latest_release.url.clone(), control.clone()).await?;
     crate::commands::launch::launch_game(
-        app, state, control,
+        app, state, control, crash_watchers,
         latest_release.id.clone(), latest_release.url.clone(),
         auth.username, auth.uuid, auth.access_token,
         Some(mem), Some(256), None, None, None,

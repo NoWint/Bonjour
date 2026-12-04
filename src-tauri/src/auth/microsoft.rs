@@ -129,9 +129,7 @@ async fn complete_auth(
     ms_access_token: &str,
     refresh_token: &str,
 ) -> Result<MicrosoftAuthResult, LauncherError> {
-    let xbl_token = auth_xbl(client, ms_access_token).await?;
-    let (xsts_token, user_hash) = auth_xsts(client, &xbl_token).await?;
-    let mc_token = auth_minecraft(client, &xsts_token, &user_hash).await?;
+    let (mc_token, _) = exchange_minecraft_session(client, ms_access_token).await?;
     let profile = get_mc_profile(client, &mc_token).await?;
 
     Ok(MicrosoftAuthResult {
@@ -140,6 +138,15 @@ async fn complete_auth(
         access_token: mc_token,
         refresh_token: refresh_token.to_string(),
     })
+}
+
+pub(super) async fn exchange_minecraft_session(
+    client: &reqwest::Client,
+    ms_access_token: &str,
+) -> Result<(String, Option<u64>), LauncherError> {
+    let xbl_token = auth_xbl(client, ms_access_token).await?;
+    let (xsts_token, user_hash) = auth_xsts(client, &xbl_token).await?;
+    auth_minecraft(client, &xsts_token, &user_hash).await
 }
 
 async fn auth_xbl(client: &reqwest::Client, ms_token: &str) -> Result<String, LauncherError> {
@@ -235,7 +242,7 @@ async fn auth_minecraft(
     client: &reqwest::Client,
     xsts_token: &str,
     user_hash: &str,
-) -> Result<String, LauncherError> {
+) -> Result<(String, Option<u64>), LauncherError> {
     #[derive(Serialize)]
     #[allow(non_snake_case)]
     struct McRequest {
@@ -255,10 +262,10 @@ async fn auth_minecraft(
         .json()
         .await?;
 
-    resp["access_token"]
+    let token = resp["access_token"]
         .as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| LauncherError::AuthFailed("Missing MC access token".to_string()))
+        .ok_or_else(|| LauncherError::AuthFailed("Missing MC access token".to_string()))?;
+    Ok((token.to_owned(), resp["expires_in"].as_u64()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

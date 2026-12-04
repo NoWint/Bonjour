@@ -58,9 +58,16 @@ impl DownloadTask {
     }
 }
 
+#[derive(Clone)]
 pub struct DownloadControlState {
     pub paused: Arc<std::sync::atomic::AtomicBool>,
     pub cancelled_urls: Arc<parking_lot::Mutex<HashSet<String>>>,
+}
+
+impl Default for DownloadControlState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DownloadControlState {
@@ -87,10 +94,15 @@ impl DownloadControlState {
         self.cancelled_urls.lock().insert(url.to_string());
     }
 
+    pub fn is_cancelled(&self, url: &str) -> bool {
+        self.cancelled_urls.lock().contains(url)
+    }
+
     pub fn clear_cancelled(&self, url: &str) {
         self.cancelled_urls.lock().remove(url);
     }
 }
+
 
 pub struct DownloadQueue {
     client: reqwest::Client,
@@ -106,7 +118,7 @@ impl DownloadQueue {
     }
 
     pub fn with_control(control: DownloadControlState) -> Self {
-        let max_concurrent = config::get_max_concurrent_downloads();
+        let max_concurrent = config::get_max_concurrent_downloads().clamp(1, 64);
         DownloadQueue {
             client: crate::http_client::build_download_client().clone(),
             semaphore: Arc::new(Semaphore::new(max_concurrent)),
@@ -154,10 +166,17 @@ impl DownloadQueue {
         self.cancelled_urls.lock().remove(url);
     }
 
-    async fn wait_while_paused(&self) {
+    async fn wait_while_paused(&self, url: &str) -> Result<(), LauncherError> {
         while self.paused.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.is_cancelled(url) {
+                return Err(LauncherError::DownloadFailed("cancelled".into()));
+            }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        if self.is_cancelled(url) {
+            return Err(LauncherError::DownloadFailed("cancelled".into()));
+        }
+        Ok(())
     }
 
     pub async fn download_single(&self, task: &DownloadTask) -> Result<(), LauncherError> {
@@ -165,7 +184,8 @@ impl DownloadQueue {
             return Err(LauncherError::DownloadFailed("cancelled".to_string()));
         }
 
-        if task.is_already_valid() {
+        let existing = task.clone();
+        if tokio::task::spawn_blocking(move || existing.is_already_valid()).await? {
             self.emit_progress(DownloadProgress {
                 url: task.url.clone(),
                 downloaded: task.size,
@@ -183,12 +203,7 @@ impl DownloadQueue {
 
         for (source_name, transformed_url) in &fallback_urls {
             for attempt in 0..=MAX_RETRIES {
-                self.wait_while_paused().await;
-
-                if self.is_cancelled(&task.url) {
-                    let _ = std::fs::remove_file(&task.target_path);
-                    return Err(LauncherError::DownloadFailed("cancelled".to_string()));
-                }
+                self.wait_while_paused(&task.url).await?;
 
                 if attempt > 0 {
                     // 退避加上限 30s，防止 max_retries 被调大时 delay 爆炸
@@ -210,17 +225,9 @@ impl DownloadQueue {
                     );
                 }
 
-                match self.do_download(transformed_url, &task.target_path, task.size).await {
+                self.wait_while_paused(&task.url).await?;
+                match self.do_download(transformed_url, task).await {
                     Ok(downloaded) => {
-                        if !task.sha1.is_empty() {
-                            if let Err(e) = verifier::verify_file_sha1(&task.target_path, &task.sha1) {
-                                tracing::error!("SHA1 verification failed: {}", e);
-                                let _ = tokio::fs::remove_file(&task.target_path).await;
-                                last_error = Some(e.to_string());
-                                continue;
-                            }
-                        }
-
                         self.emit_progress(DownloadProgress {
                             url: task.url.clone(),
                             downloaded,
@@ -233,6 +240,9 @@ impl DownloadQueue {
                         return Ok(());
                     }
                     Err(e) => {
+                        if self.is_cancelled(&task.url) {
+                            return Err(LauncherError::DownloadFailed("cancelled".into()));
+                        }
                         last_error = Some(e.to_string());
                         tracing::error!(
                             "Download failed via {} (attempt {}/{}): {} - {}",
@@ -249,8 +259,6 @@ impl DownloadQueue {
             tracing::warn!("Source {} exhausted, trying next source...", source_name);
         }
 
-        let _ = std::fs::remove_file(&task.target_path);
-
         Err(LauncherError::DownloadFailed(
             last_error.unwrap_or_else(|| "all sources failed".to_string()),
         ))
@@ -259,50 +267,53 @@ impl DownloadQueue {
     async fn do_download(
         &self,
         url: &str,
-        target_path: &Path,
-        expected_size: u64,
+        task: &DownloadTask,
     ) -> Result<u64, LauncherError> {
-        if let Some(parent) = target_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+        let parent = task.target_path.parent().filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")).to_owned();
+        tokio::fs::create_dir_all(&parent).await?;
 
-        let mut response = self.client.get(url).send().await?;
+        let mut response = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.client.get(url).send(),
+        )
+        .await
+        .map_err(|_| LauncherError::DownloadFailed("Download server did not respond".into()))??;
         response = response.error_for_status()?;
 
-        let total_size = response.content_length().unwrap_or(expected_size);
-
-        let mut file = tokio::io::BufWriter::new(tokio::fs::File::create(target_path).await?);
+        let total_size = response.content_length().unwrap_or(task.size);
+        let (file_handle, temporary_path) = tokio::task::spawn_blocking(move || {
+            tempfile::Builder::new().prefix(".bonnext-").suffix(".part")
+                .tempfile_in(parent).map(tempfile::NamedTempFile::into_parts)
+        }).await??;
+        let mut file = tokio::io::BufWriter::new(tokio::fs::File::from_std(file_handle));
 
         let mut stream = response.bytes_stream();
         let mut downloaded: u64 = 0;
         let mut last_emit = std::time::Instant::now();
         let start_time = std::time::Instant::now();
 
-        // 慢速攻击防护：每个 chunk 最多等 30 秒，超时即失败。
-        // 此前无 per-chunk 超时，服务器每 60s 发 1 字节即可永久挂起下载，
-        // semaphore permit 被永久占用，整个下载队列阻塞。
-        const CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        let mut last_data = std::time::Instant::now();
         loop {
-            let next = tokio::time::timeout(CHUNK_TIMEOUT, stream.next()).await;
+            let was_paused = self.is_paused();
+            self.wait_while_paused(&task.url).await?;
+            if was_paused {
+                last_data = std::time::Instant::now();
+            }
+            let next = tokio::time::timeout(POLL_INTERVAL, stream.next()).await;
             match next {
+                Err(_) if last_data.elapsed() < STALL_TIMEOUT => continue,
                 Err(_) => {
-                    drop(file);
-                    let _ = tokio::fs::remove_file(target_path).await;
                     return Err(LauncherError::DownloadFailed(
                         "download stalled: no data received for 30s".to_string(),
                     ));
                 }
                 Ok(None) => break,
                 Ok(Some(chunk_result)) => {
-                    self.wait_while_paused().await;
-
-                    if self.is_cancelled(url) {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(target_path).await;
-                        return Err(LauncherError::DownloadFailed("cancelled".to_string()));
-                    }
-
                     let chunk = chunk_result?;
+                    last_data = std::time::Instant::now();
                     tokio::io::copy(&mut &chunk[..], &mut file).await?;
                     downloaded += chunk.len() as u64;
 
@@ -313,7 +324,7 @@ impl DownloadQueue {
                         let (bytes_per_second, eta_seconds) =
                             compute_speed_eta(downloaded, total_size, elapsed);
                         self.emit_progress(DownloadProgress {
-                            url: url.to_string(),
+                            url: task.url.clone(),
                             downloaded,
                             total: total_size,
                             finished: false,
@@ -327,6 +338,20 @@ impl DownloadQueue {
         }
 
         file.flush().await?;
+        drop(file);
+        if task.size > 0 && downloaded != task.size {
+            return Err(LauncherError::DownloadFailed(format!(
+                "Expected {} bytes, received {downloaded}", task.size
+            )));
+        }
+        if !task.sha1.is_empty() {
+            let path: &Path = temporary_path.as_ref();
+            verifier::verify_file_sha1_async(path.to_owned(), task.sha1.clone()).await?;
+        }
+        self.wait_while_paused(&task.url).await?;
+        let target = task.target_path.clone();
+        tokio::task::spawn_blocking(move || temporary_path.persist(target).map_err(|error| error.error))
+            .await??;
 
         Ok(downloaded)
     }
@@ -357,13 +382,13 @@ impl DownloadQueue {
                     cancelled_urls,
                 };
                 let result = queue.download_single(&task).await;
-                if let Some(ref cb) = queue.event_callback {
+                if let (Some(cb), Err(error)) = (&queue.event_callback, &result) {
                     cb(DownloadProgress {
                         url: task.url.clone(),
-                        downloaded: if result.is_ok() { task.size } else { 0 },
+                        downloaded: 0,
                         total: task.size,
                         finished: true,
-                        error: result.as_ref().err().map(|e| e.to_string()),
+                        error: Some(error.to_string()),
                         bytes_per_second: 0,
                         eta_seconds: 0,
                     });

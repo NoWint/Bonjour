@@ -1,15 +1,19 @@
 export interface DownloadProgressEvent {
+  task_id: string;
   completed: number;
   total: number;
   bytes_downloaded: number;
   current_url: string;
   phase: string;
   finished: boolean;
+  error?: string | null;
   speed_bytes_per_sec: number;
   eta_seconds: number;
 }
 
 export interface ContentDownloadProgress {
+  task_id: string;
+  instance_id: string;
   filename: string;
   slug: string;
   bytes_downloaded: number;
@@ -18,6 +22,7 @@ export interface ContentDownloadProgress {
   eta_seconds: number;
   progress: number;
   finished: boolean;
+  error?: string | null;
 }
 
 export interface ModpackImportProgress {
@@ -486,6 +491,8 @@ export interface UpdateInfo {
   slug: string;
   installed_version: string | null;
   latest_version: string;
+  latest_version_id: string;
+  source: string;
   content_type: string;
   pinned: boolean;
 }
@@ -738,116 +745,6 @@ export interface AtomicInstallResult {
   installed_files: string[];
   rolled_back: boolean;
   error: string | null;
-}
-
-export interface ModpackPlan {
-  plan_id: string;
-  theme: string;
-  game_version: string;
-  loader: { loader_type: string; version: string };
-  mods: Array<{
-    slug: string;
-    name: string;
-    version_id: string;
-    source: string;
-    category: string;
-    required: boolean;
-  }>;
-  jvm_config: { max_memory_mb: number; min_memory_mb: number; jvm_args: string };
-  estimated_size_mb: number;
-  warnings: Array<{ warning_type: string; message: string }>;
-}
-
-export interface ModpackPlanRequest {
-  theme: string;
-  game_version: string;
-  loader_type: string;
-  mods: Array<{
-    slug: string;
-    name: string;
-    version_id: string;
-    source: string;
-    category: string;
-    required: boolean;
-  }>;
-  jvm_args?: string;
-  max_memory_mb?: number;
-}
-
-export interface WorkflowHandle {
-  id: string;
-  workflow_type: string;
-  status: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'rolling_back';
-  current_step: number;
-  total_steps: number;
-  step_name: string;
-  snapshot_id: string | null;
-  error_message: string | null;
-  started_at: number;
-}
-
-export interface CompatibilityReport {
-  conflicts: Array<{ mod_a: string; mod_b: string; reason: string; severity: string }>;
-  missing_deps: Array<{ mod_slug: string; required_by: string }>;
-  warnings: Array<{ mod_slug: string; issue: string }>;
-  score: number;
-}
-
-export interface FixPlan {
-  instance_id: string;
-  crash_report_path: string;
-  diagnosis: CrashDiagnosis;
-  fix_actions: Array<{ action_type: string; description: string; target: string; value: string }>;
-  knowledge_base_matches: Array<{
-    signature: string;
-    mod_context: string[];
-    cause: string;
-    fix: string;
-    source: string;
-    confidence: number;
-    occurrences: number;
-  }>;
-}
-
-export interface WorkflowProgressEvent {
-  workflow_id: string;
-  step: number;
-  total_steps: number;
-  step_name: string;
-  detail?: string;
-}
-
-export interface WorkflowErrorEvent {
-  workflow_id: string;
-  step: string;
-  error: string;
-  recoverable: boolean;
-}
-
-export interface WorkflowCompleteEvent {
-  workflow_id: string;
-  result: string;
-  instance_id?: string;
-}
-
-export interface CrashDetectedEvent {
-  instance_id: string;
-  crash_report_path: string;
-  severity: 'fatal' | 'warning';
-  timestamp: string;
-}
-
-export interface P2PStatus {
-  connections: number;
-  signaling_connected: boolean;
-  local_port: number | null;
-}
-
-export interface PeerInfo {
-  peer_id: string;
-  status: 'connecting' | 'connected' | 'disconnected' | 'failed';
-  latency_ms: number | null;
-  display_name: string | null;
 }
 
 export interface MirrorStat {

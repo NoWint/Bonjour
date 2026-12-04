@@ -163,14 +163,18 @@ pub fn sanitize_filename(input: &str) -> Result<String, LauncherError> {
             "Filename exceeds maximum length of 255".into(),
         ));
     }
-    if input.contains('/') || input.contains('\\') {
+    if input.chars().any(|character| character.is_control() || "/\\:<>\"|?*".contains(character)) {
         return Err(LauncherError::SecurityValidation(
-            "Filename contains path separators".into(),
+            "Filename contains characters unsupported on desktop platforms".into(),
         ));
     }
-    if input == ".." {
+    let stem = input.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.get(3..), Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if input.ends_with(['.', ' ']) || reserved {
         return Err(LauncherError::SecurityValidation(
-            "Filename cannot be '..'".into(),
+            "Filename is reserved or ends in a dot or space".into(),
         ));
     }
     Ok(input.to_string())

@@ -42,18 +42,57 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
   const cancelTask = useCallback((id: string) => dispatch({ type: 'CANCEL_TASK', id }), []);
   const clearCompleted = useCallback(() => dispatch({ type: 'CLEAR_COMPLETED' }), []);
 
-  const versionTaskIdRef = useRef<string | null>(null);
   // 使用 ref 存储 tasks，避免 useEffect 依赖 state.tasks 导致监听器频繁重注册。
   // 之前的 bug：依赖 [state.tasks]，每次进度更新都重注册监听器，异步卸载/注册间隙丢失事件。
   const tasksRef = useRef(state.tasks);
   tasksRef.current = state.tasks;
 
   useEffect(() => {
+    const onTaskEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        phase: 'started' | 'finished';
+        id: string;
+        title: string;
+        filename: string;
+        url: string;
+        slug?: string;
+        instanceId: string;
+        error?: string;
+      }>).detail;
+      if (detail.phase === 'started') {
+        dispatch({
+          type: 'ADD_TASK',
+          task: {
+            id: detail.id,
+            title: detail.title,
+            filename: detail.filename,
+            url: detail.id,
+            slug: detail.slug,
+            instanceId: detail.instanceId,
+            status: 'downloading',
+            startedAt: Date.now(),
+          },
+        });
+      } else {
+        dispatch({
+          type: 'UPDATE_TASK',
+          id: detail.id,
+          status: detail.error ? (/cancel/i.test(detail.error) ? 'cancelled' : 'failed') : 'complete',
+          error: detail.error,
+          progress: detail.error ? undefined : 100,
+        });
+      }
+    };
+    window.addEventListener('bonnext:content-download-task', onTaskEvent);
+    return () => window.removeEventListener('bonnext:content-download-task', onTaskEvent);
+  }, []);
+
+  useEffect(() => {
+    const knownTasks = new Set<string>();
     const unlistenPromise = api.onDownloadProgress((progress: DownloadProgressEvent) => {
-      let taskId = versionTaskIdRef.current;
-      if (!taskId) {
-        taskId = `version-${Date.now()}`;
-        versionTaskIdRef.current = taskId;
+      const taskId = progress.task_id;
+      if (!knownTasks.has(taskId)) {
+        knownTasks.add(taskId);
         dispatch({
           type: 'ADD_TASK',
           task: {
@@ -69,13 +108,14 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
       dispatch({
         type: 'UPDATE_TASK',
         id: taskId,
-        status: progress.finished ? 'complete' : 'downloading',
+        status: progress.error ? 'failed' : progress.finished ? 'complete' : 'downloading',
+        error: progress.error || undefined,
         progress: pct,
         speed: progress.speed_bytes_per_sec,
         eta: progress.eta_seconds,
       });
       if (progress.finished) {
-        versionTaskIdRef.current = null;
+        knownTasks.delete(taskId);
       }
     });
     return () => {
@@ -86,12 +126,19 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // 依赖 [] 只注册一次监听器，通过 tasksRef.current 读取最新 tasks。
     const unlistenPromise = api.onContentDownloadProgress((p: ContentDownloadProgress) => {
-      const matchId = tasksRef.current.find((t) => t.status === 'downloading' && t.filename === p.filename)?.id;
+      const matchId = p.task_id
+        ? p.task_id
+        : tasksRef.current.find((t) =>
+            t.status === 'downloading' &&
+            t.filename === p.filename &&
+            (!p.slug || !t.slug || t.slug === p.slug) &&
+            (!p.instance_id || !t.instanceId || t.instanceId === p.instance_id),
+          )?.id;
       if (matchId) {
         dispatch({
           type: 'UPDATE_TASK',
           id: matchId,
-          status: p.finished ? 'complete' : 'downloading',
+          status: 'downloading',
           progress: Math.round(p.progress),
           speed: p.speed_bytes_per_sec,
           eta: p.eta_seconds,

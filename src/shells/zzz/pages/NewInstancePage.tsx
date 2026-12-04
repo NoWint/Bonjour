@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type VersionEntry, type GameInstance, type DetectedLauncher, type MigrateableInstance } from '../../../shared/api';
 import { useInstances } from '../../../shared/stores/instanceStore';
@@ -80,6 +80,7 @@ export default function NewInstancePage() {
   const [loaderVersion, setLoaderVersion] = useState('');
   const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const creating = useRef(false);
   const [error, setError] = useState('');
   const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
   const [optifineNote, setOptifineNote] = useState(false);
@@ -152,15 +153,18 @@ export default function NewInstancePage() {
   }, [versions, versionFilter, versionSearch]);
 
   useEffect(() => {
+    let alive = true;
+    setLoaderVersions([]);
     if (loaderType) {
       api
         .getLoaderVersions(loaderType)
-        .then(setLoaderVersions)
-        .catch(() => setLoaderVersions([]));
-    } else {
-      setLoaderVersions([]);
+        .then((items) => { if (alive) setLoaderVersions(items); })
+        .catch((error: unknown) => {
+          if (alive) addToast({ type: 'error', title: t('newInstance.loaderInstallFailed'), message: formatError(error) });
+        });
     }
-  }, [loaderType]);
+    return () => { alive = false; };
+  }, [loaderType, addToast, t]);
 
   const selectTemplate = (template: Template) => {
     setActiveTemplate(template.id);
@@ -173,6 +177,7 @@ export default function NewInstancePage() {
   };
 
   const handleCreate = async () => {
+    if (creating.current) return;
     if (!name.trim()) {
       setError(t('newInstance.requireName'));
       return;
@@ -181,11 +186,16 @@ export default function NewInstancePage() {
       setError(t('newInstance.requireVersion'));
       return;
     }
+    if (loaderType && !loaderVersion) {
+      setError(t('newInstance.loaderVersion'));
+      return;
+    }
+    creating.current = true;
     setLoading(true);
     setError('');
     try {
       const inst: GameInstance = {
-        id: `${selectedVersion}_${name.replace(/\s+/g, '_')}_${Date.now()}`,
+        id: `instance-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
         name: name.trim(),
         version_id: selectedVersion,
         version_url: selectedUrl,
@@ -216,30 +226,31 @@ export default function NewInstancePage() {
         process_priority: 'normal',
       };
       await createInstance(inst);
-      addToast({ type: 'success', title: t('newInstance.createSuccess', { name: name.trim() }) });
+      let setupFailed = false;
       if (iconPath) {
         try {
           await api.setInstanceIcon(inst.id, iconPath);
-        } catch {
-          /* 图标设置失败不阻断创建流程 */
+        } catch (error) {
+          setupFailed = true;
+          addToast({ type: 'warning', title: t('newInstance.icon'), message: formatError(error) });
         }
       }
       if (loaderType && loaderVersion) {
         try {
           await api.installLoader(loaderType, selectedVersion, selectedUrl, loaderVersion, inst.id);
         } catch (e: unknown) {
-          setError(t('newInstance.loaderInstallFailed', { error: formatError(e) }));
-          addToast({ type: 'error', title: t('newInstance.loaderInstallFailed', { error: formatError(e) }) });
-          return;
+          setupFailed = true;
+          addToast({ type: 'error', title: t('newInstance.loaderInstallFailed'), message: formatError(e) });
         }
       }
-      // HMCL-style: 创建后跳转到实例详情页
+      if (!setupFailed) addToast({ type: 'success', title: t('newInstance.createSuccess', { name: inst.name }) });
       navigate(`/instances/${inst.id}`);
     } catch (e: unknown) {
       const msg = formatError(e) || t('newInstance.createFailed');
       setError(msg);
       addToast({ type: 'error', title: msg });
     } finally {
+      creating.current = false;
       setLoading(false);
     }
   };
@@ -329,7 +340,8 @@ export default function NewInstancePage() {
     }
   };
 
-  const canCreate = !loading && name.trim().length > 0 && selectedVersion.length > 0 && !versionsLoading;
+  const canCreate = !loading && name.trim().length > 0 && selectedVersion.length > 0 &&
+    (!loaderType || !!loaderVersion) && !versionsLoading;
 
   return (
     <div>

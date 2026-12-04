@@ -84,6 +84,9 @@ pub enum LauncherError {
     #[error("Authentication expired: {0}")]
     AuthExpired(String),
 
+    #[error("The active account or its session changed. Please retry the operation.")]
+    AuthSessionChanged,
+
     #[error("Rate limited, retry after {retry_after:?} seconds")]
     RateLimited { retry_after: Option<u64> },
 
@@ -184,6 +187,7 @@ impl LauncherError {
             Self::TaskJoinFailed(_) => "TASK_JOIN_FAILED",
             Self::SemaphoreAcquireFailed(_) => "SEMAPHORE_ACQUIRE_FAILED",
             Self::AuthExpired(_) => "AUTH_EXPIRED",
+            Self::AuthSessionChanged => "AUTH_SESSION_CHANGED",
             Self::RateLimited { .. } => "RATE_LIMITED",
             Self::NetworkUnreachable => "NETWORK_UNREACHABLE",
             Self::DiskFull { .. } => "DISK_FULL",
@@ -286,6 +290,7 @@ impl serde::Serialize for LauncherError {
             LauncherError::TaskJoinFailed(_) => "TaskJoinFailed",
             LauncherError::SemaphoreAcquireFailed(_) => "SemaphoreAcquireFailed",
             LauncherError::AuthExpired(_) => "AuthExpired",
+            LauncherError::AuthSessionChanged => "AuthSessionChanged",
             LauncherError::RateLimited { .. } => "RateLimited",
             LauncherError::NetworkUnreachable => "NetworkUnreachable",
             LauncherError::DiskFull { .. } => "DiskFull",

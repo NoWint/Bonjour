@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
+use tokio::sync::Mutex;
 
 use crate::error::LauncherError;
 use crate::http_client;
@@ -244,13 +246,13 @@ async fn query_curseforge_by_fingerprint(fp: u32) -> Result<ScanResult, Launcher
     })
 }
 
-async fn scan_file_internal(file_name: &str, data: &[u8], sha1_hash: &str) -> Result<ScanResult, LauncherError> {
+async fn scan_file_internal(file_name: &str, data: Vec<u8>, sha1_hash: &str) -> Result<ScanResult, LauncherError> {
     if let Ok(mut result) = query_modrinth_by_hash(sha1_hash).await {
         result.file_name = file_name.to_string();
         return Ok(result);
     }
 
-    let fp = fingerprint::curseforge_fingerprint(data);
+    let fp = tokio::task::spawn_blocking(move || fingerprint::curseforge_fingerprint(&data)).await?;
     if fp != 0 {
         if let Ok(mut result) = query_curseforge_by_fingerprint(fp).await {
             result.file_name = file_name.to_string();
@@ -271,35 +273,10 @@ async fn scan_file_internal(file_name: &str, data: &[u8], sha1_hash: &str) -> Re
     })
 }
 
-pub async fn scan_file(path: &Path, cache: &mut ScanCache) -> Result<ScanResult, LauncherError> {
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-
-    let data = std::fs::read(path).map_err(|e| {
-        LauncherError::ModScan(format!("Failed to read file {:?}: {}", path, e))
-    })?;
-
-    let sha1_hash = compute_file_sha1(&data);
-
-    if let Some(cached) = cache.get(&sha1_hash) {
-        let mut result = cached.clone();
-        result.file_name = file_name;
-        return Ok(result);
-    }
-
-    let result = scan_file_internal(&file_name, &data, &sha1_hash).await?;
-    let hash_for_cache = if result.file_hash.is_empty() { sha1_hash } else { result.file_hash.clone() };
-    cache.insert(hash_for_cache, result.clone());
-    Ok(result)
-}
-
 pub async fn scan_file_with_db_cache(
     path: &Path,
-    mem_cache: &mut ScanCache,
-    db: &ModCacheDb,
+    mem_cache: &Mutex<ScanCache>,
+    db: &Arc<ModCacheDb>,
 ) -> Result<ScanResult, LauncherError> {
     let file_name = path
         .file_name()
@@ -307,192 +284,101 @@ pub async fn scan_file_with_db_cache(
         .unwrap_or("unknown")
         .to_string();
 
-    let data = std::fs::read(path).map_err(|e| {
-        LauncherError::ModScan(format!("Failed to read file {:?}: {}", path, e))
-    })?;
-
-    let sha1_hash = compute_file_sha1(&data);
-
-    if let Some(cached) = mem_cache.get(&sha1_hash) {
-        let mut result = cached.clone();
-        result.file_name = file_name;
-        return Ok(result);
-    }
-
-    if let Ok(Some(cached)) = db.get_mod_cache(&sha1_hash) {
-        mem_cache.insert(sha1_hash.clone(), cached.clone());
-        let mut result = cached;
-        result.file_name = file_name;
-        return Ok(result);
-    }
-
-    let result = scan_file_internal(&file_name, &data, &sha1_hash).await?;
-    let hash_for_cache = if result.file_hash.is_empty() { sha1_hash.clone() } else { result.file_hash.clone() };
-    mem_cache.insert(hash_for_cache.clone(), result.clone());
-    let _ = db.save_mod_cache(&hash_for_cache, &result);
-    Ok(result)
-}
-
-pub async fn scan_directory(dir: &Path, cache: &mut ScanCache) -> Result<Vec<ScanResult>, LauncherError> {
-    if !dir.exists() {
-        return Err(LauncherError::ModScan(format!(
-            "Directory does not exist: {:?}",
-            dir
-        )));
-    }
-
-    let mut jar_files: Vec<PathBuf> = Vec::new();
-    let entries = std::fs::read_dir(dir).map_err(|e| {
-        LauncherError::ModScan(format!("Failed to read directory {:?}: {}", dir, e))
-    })?;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| {
-            LauncherError::ModScan(format!("Failed to read directory entry: {}", e))
+    let path = path.to_owned();
+    let (data, sha1_hash) = tokio::task::spawn_blocking(move || {
+        let data = std::fs::read(&path).map_err(|error| {
+            LauncherError::ModScan(format!("Failed to read file {}: {error}", path.display()))
         })?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if ext == "jar" || ext == "zip" {
-            jar_files.push(path);
-        }
+        let sha1_hash = compute_file_sha1(&data);
+        Ok::<_, LauncherError>((data, sha1_hash))
+    })
+    .await??;
+
+    let cached = mem_cache.lock().await.get(&sha1_hash).cloned();
+    if let Some(mut result) = cached {
+        result.file_name = file_name;
+        return Ok(result);
     }
 
-    jar_files.sort();
-
-    let mut results = Vec::with_capacity(jar_files.len());
-    for file_path in &jar_files {
-        match scan_file(file_path, cache).await {
-            Ok(result) => results.push(result),
-            Err(e) => {
-                tracing::warn!("Failed to scan file {:?}: {}", file_path, e);
-                let file_name = file_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                results.push(ScanResult {
-                    file_name: file_name.clone(),
-                    file_hash: String::new(),
-                    project_id: None,
-                    project_name: parse_mod_name_from_filename(&file_name),
-                    project_slug: None,
-                    source: ScanSource::Fallback,
-                    project_type: None,
-                    icon_url: None,
-                });
-            }
+    let db_for_read = Arc::clone(db);
+    let hash_for_read = sha1_hash.clone();
+    match tokio::task::spawn_blocking(move || db_for_read.get_mod_cache(&hash_for_read)).await? {
+        Ok(Some(mut result)) => {
+            mem_cache.lock().await.insert(sha1_hash, result.clone());
+            result.file_name = file_name;
+            return Ok(result);
         }
+        Ok(None) => {}
+        Err(error) => tracing::debug!(%error, "Mod cache lookup failed"),
     }
 
-    Ok(results)
+    let result = scan_file_internal(&file_name, data, &sha1_hash).await?;
+    mem_cache.lock().await.insert(sha1_hash.clone(), result.clone());
+    let db_for_write = Arc::clone(db);
+    let result_for_write = result.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        db_for_write.save_mod_cache(&sha1_hash, &result_for_write)
+    })
+    .await?
+    {
+        tracing::debug!(%error, "Mod cache write failed");
+    }
+    Ok(result)
 }
 
 pub async fn scan_directory_concurrent(
     dir: &Path,
-    mem_cache: &mut ScanCache,
-    db: Arc<ModCacheDb>,
+    mem_cache: &Mutex<ScanCache>,
+    db: &Arc<ModCacheDb>,
     max_concurrent: usize,
 ) -> Result<Vec<ScanResult>, LauncherError> {
-    if !dir.exists() {
-        return Err(LauncherError::ModScan(format!(
-            "Directory does not exist: {:?}",
-            dir
-        )));
+    if max_concurrent == 0 {
+        return Err(LauncherError::InvalidInput(
+            "Mod scan concurrency must be at least one".into(),
+        ));
     }
-
-    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| LauncherError::ModScan(format!("Read dir failed: {}", e)))?
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path().extension().and_then(|ext| ext.to_str()).map(|ext| {
-                matches!(ext.to_lowercase().as_str(), "jar" | "zip" | "disabled")
-            }).unwrap_or(false)
-        })
-        .map(|e| e.path())
-        .collect();
-
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(max_concurrent));
-    let original_cache = std::mem::take(mem_cache);
-    let mem_cache_arc = Arc::new(tokio::sync::Mutex::new(original_cache));
-
-    let mut handles = Vec::new();
-    for path in entries {
-        let sem = semaphore.clone();
-        let cache = mem_cache_arc.clone();
-        let db = db.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire().await.unwrap();
-            let mut cache = cache.lock().await;
-            scan_file_with_db_cache(&path, &mut cache, &db).await
-        }));
-    }
-
-    let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
-        match handle.await {
-            Ok(Ok(result)) => results.push(result),
-            Ok(Err(e)) => {
-                tracing::warn!("Concurrent scan failed: {}", e);
+    let entries = list_scan_files(dir, true).await?;
+    let results = stream::iter(entries)
+        .map(|path| async move {
+            match scan_file_with_db_cache(&path, mem_cache, db).await {
+                Ok(result) => Some(result),
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "Mod scan failed");
+                    None
+                }
             }
-            Err(e) => {
-                tracing::warn!("Concurrent scan task panicked: {}", e);
+        })
+        .buffered(max_concurrent.min(16))
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    Ok(results)
+}
+
+async fn list_scan_files(dir: &Path, include_disabled: bool) -> Result<Vec<PathBuf>, LauncherError> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+            let is_mod = extension.eq_ignore_ascii_case("jar") || extension.eq_ignore_ascii_case("zip");
+            if (is_mod || include_disabled && extension.eq_ignore_ascii_case("disabled")) && path.is_file() {
+                files.push(path);
             }
         }
-    }
-
-    // Restore the memory cache - all tasks are done so Arc has single owner
-    let mutex = Arc::try_unwrap(mem_cache_arc)
-        .unwrap_or_else(|_| panic!("All scan tasks should be completed"));
-    let restored = mutex.into_inner();
-    *mem_cache = restored;
-
-    Ok(results)
+        files.sort();
+        Ok(files)
+    })
+    .await?
 }
 
 pub async fn scan_directory_with_db_cache(
     dir: &Path,
-    mem_cache: &mut ScanCache,
-    db: &ModCacheDb,
+    mem_cache: &Mutex<ScanCache>,
+    db: &Arc<ModCacheDb>,
 ) -> Result<Vec<ScanResult>, LauncherError> {
-    if !dir.exists() {
-        return Err(LauncherError::ModScan(format!(
-            "Directory does not exist: {:?}",
-            dir
-        )));
-    }
-
-    let mut jar_files: Vec<PathBuf> = Vec::new();
-    let entries = std::fs::read_dir(dir).map_err(|e| {
-        LauncherError::ModScan(format!("Failed to read directory {:?}: {}", dir, e))
-    })?;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| {
-            LauncherError::ModScan(format!("Failed to read directory entry: {}", e))
-        })?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if ext == "jar" || ext == "zip" {
-            jar_files.push(path);
-        }
-    }
-
-    jar_files.sort();
-
+    let jar_files = list_scan_files(dir, false).await?;
     let mut results = Vec::with_capacity(jar_files.len());
     for file_path in &jar_files {
         match scan_file_with_db_cache(file_path, mem_cache, db).await {

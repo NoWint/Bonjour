@@ -8,6 +8,20 @@ export interface StructuredError {
 }
 
 export function parseStructuredError(error: unknown): StructuredError {
+  if (error && typeof error === 'object' && !(error instanceof Error)) {
+    const candidate = error as Partial<StructuredError>;
+    if (typeof candidate.message === 'string') {
+      return {
+        type: candidate.type || 'Unknown',
+        code: candidate.code,
+        message: candidate.message,
+        suggestion: candidate.suggestion,
+        url: candidate.url,
+        status: candidate.status,
+      };
+    }
+    return { type: 'Unknown', message: 'An unexpected error occurred.' };
+  }
   if (error instanceof Error) {
     // Try to parse the error message as JSON (Tauri serializes errors as strings)
     try {

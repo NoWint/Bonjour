@@ -4,8 +4,7 @@ import type { PiTool } from './types';
 
 export const HIGH_RISK_TOOLS = new Set([
   'install_mod', 'launch_game', 'update_settings',
-  'create_instance', 'install_loader', 'apply_fix',
-  'execute_modpack_plan', 'analyze_and_fix_crash',
+  'create_instance', 'install_loader', 'apply_fix', 'analyze_and_fix_crash',
 ]);
 
 function toPiTool(cmd: AICommand): PiTool {

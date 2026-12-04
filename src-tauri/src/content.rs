@@ -24,6 +24,8 @@ fn default_source() -> String {
 
 type MetadataMap = HashMap<String, InstallRecord>;
 
+static METADATA_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 fn get_metadata_path(instance_id: &str) -> PathBuf {
     crate::platform::paths::get_instance_minecraft_dir(instance_id)
         .join("installed_content.json")
@@ -35,17 +37,17 @@ pub fn load_metadata(instance_id: &str) -> Result<MetadataMap, LauncherError> {
         return Ok(HashMap::new());
     }
     let data = std::fs::read_to_string(&path)?;
-    let map: MetadataMap = serde_json::from_str(&data).unwrap_or_default();
+    let map: MetadataMap = serde_json::from_str(&data)?;
     Ok(map)
 }
 
 fn save_metadata(instance_id: &str, map: &MetadataMap) -> Result<(), LauncherError> {
     let path = get_metadata_path(instance_id);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let data = serde_json::to_string_pretty(map)?;
-    std::fs::write(&path, data)?;
+    let parent = path.parent().ok_or_else(|| LauncherError::InvalidConfig("Missing content directory".into()))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), map)?;
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -57,6 +59,7 @@ pub fn record_install(
     content_type: &str,
     source: &str,
 ) -> Result<(), LauncherError> {
+    let _lock = METADATA_WRITES.lock();
     let mut map = load_metadata(instance_id)?;
     map.insert(
         filename.to_string(),
@@ -73,12 +76,30 @@ pub fn record_install(
 }
 
 pub fn remove_record(instance_id: &str, filename: &str) -> Result<(), LauncherError> {
+    let _lock = METADATA_WRITES.lock();
     let mut map = load_metadata(instance_id)?;
     map.remove(filename);
     save_metadata(instance_id, &map)
 }
 
+pub fn replace_install_record(
+    instance_id: &str,
+    old_name: &str,
+    new_name: &str,
+    version_id: &str,
+) -> Result<(), LauncherError> {
+    let _lock = METADATA_WRITES.lock();
+    let mut map = load_metadata(instance_id)?;
+    let mut record = map.remove(old_name)
+        .ok_or_else(|| LauncherError::InvalidInput("Installed content record not found".into()))?;
+    record.version_id = Some(version_id.to_owned());
+    record.installed_at = chrono::Utc::now().to_rfc3339();
+    map.insert(new_name.to_owned(), record);
+    save_metadata(instance_id, &map)
+}
+
 pub fn pin_mod(instance_id: &str, slug: &str) -> Result<bool, LauncherError> {
+    let _lock = METADATA_WRITES.lock();
     let mut map = load_metadata(instance_id)?;
     let mut found = false;
     for record in map.values_mut() {
@@ -94,6 +115,7 @@ pub fn pin_mod(instance_id: &str, slug: &str) -> Result<bool, LauncherError> {
 }
 
 pub fn unpin_mod(instance_id: &str, slug: &str) -> Result<bool, LauncherError> {
+    let _lock = METADATA_WRITES.lock();
     let mut map = load_metadata(instance_id)?;
     let mut found = false;
     for record in map.values_mut() {
@@ -119,67 +141,90 @@ pub struct UpdateInfo {
     pub slug: String,
     pub installed_version: Option<String>,
     pub latest_version: String,
+    pub latest_version_id: String,
+    pub source: String,
     pub content_type: String,
     #[serde(default)]
     pub pinned: bool,
 }
 
+pub async fn compatible_content_versions(
+    instance: &crate::GameInstance,
+    slug: &str,
+    source: &str,
+    content_type: &str,
+) -> Result<Vec<modrinth::ModVersion>, LauncherError> {
+    let loader = if content_type == "mod" { instance.loader_type.as_deref() } else { None };
+    let game = instance.version_id.as_str();
+    match source {
+        "modrinth" => modrinth::get_mod_versions(slug, Some(game), loader).await,
+        "curseforge" => {
+            let id = slug.parse().map_err(|_| LauncherError::InvalidInput("Invalid CurseForge project ID".into()))?;
+            let versions = crate::curseforge::get_mod_versions(id).await?;
+            Ok(versions.into_iter().filter(|version| {
+                version.game_versions.iter().any(|candidate| candidate == game)
+                    && loader.is_none_or(|loader| version.loaders.iter().any(|value| value.eq_ignore_ascii_case(loader)))
+            }).collect())
+        }
+        _ => Err(LauncherError::InvalidInput("Unknown content source".into())),
+    }
+}
+
 pub async fn check_updates(instance_id: &str) -> Result<Vec<UpdateInfo>, LauncherError> {
+    let instance = crate::instance::manager::get_instance(instance_id)?
+        .ok_or_else(|| LauncherError::InstanceNotReady("Instance not found".into()))?;
     let metadata = load_metadata(instance_id)?;
     if metadata.is_empty() {
         return Ok(Vec::new());
     }
 
-    let futures: Vec<_> = metadata.iter().map(|(filename, record)| {
-        let filename = filename.clone();
-        let slug = record.slug.clone();
-        let version_id = record.version_id.clone();
-        let content_type = record.content_type.clone();
-        let source = record.source.clone();
-        let pinned = record.pinned;
+    use futures_util::StreamExt;
+    let results: Vec<_> = futures_util::stream::iter(metadata).map(|(filename, record)| {
+        let instance = &instance;
         async move {
-            let result = if source == "curseforge" {
-                if let Ok(mod_id) = slug.parse::<u64>() {
-                    crate::curseforge::get_mod_versions(mod_id).await
-                } else {
-                    modrinth::get_mod_versions(&slug, None, None).await
-                }
-            } else {
-                modrinth::get_mod_versions(&slug, None, None).await
-            };
-            (filename, slug, version_id, content_type, pinned, result)
+            let result = compatible_content_versions(instance, &record.slug, &record.source, &record.content_type).await;
+            (filename, record, result)
         }
-    }).collect();
-
-    let results = futures_util::future::join_all(futures).await;
+    }).buffered(8).collect().await;
 
     let mut updates = Vec::new();
-    for (filename, slug, installed_version, content_type, pinned, result) in results {
+    let mut first_failure = None;
+    let mut checked = 0;
+    for (filename, record, result) in results {
         match result {
             Ok(versions) => {
-                if let Some(latest) = versions.first() {
-                    let is_update = match &installed_version {
+                checked += 1;
+                if let Some(latest) = versions.iter().find(|version| version.files.iter().any(|file| !file.url.is_empty())) {
+                    let is_update = match &record.version_id {
                         Some(installed_id) => installed_id != &latest.id,
                         None => true,
                     };
                     if is_update {
                         updates.push(UpdateInfo {
                             filename,
-                            slug,
-                            installed_version,
+                            slug: record.slug,
+                            installed_version: record.version_id,
                             latest_version: latest.version_number.clone(),
-                            content_type,
-                            pinned,
+                            latest_version_id: latest.id.clone(),
+                            source: record.source,
+                            content_type: record.content_type,
+                            pinned: record.pinned,
                         });
                     }
                 }
             }
             Err(e) => {
-                tracing::warn!("Failed to check updates for {}: {}", slug, e);
+                tracing::warn!("Failed to check updates for {}: {}", record.slug, e);
+                first_failure.get_or_insert(e);
             }
         }
     }
 
+    if checked == 0 {
+        if let Some(error) = first_failure {
+            return Err(error);
+        }
+    }
     Ok(updates)
 }
 

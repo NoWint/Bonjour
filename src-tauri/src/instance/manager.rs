@@ -7,6 +7,8 @@ use crate::error::LauncherError;
 use crate::platform::paths;
 use crate::download::queue::{DownloadQueue, DownloadTask};
 
+static INSTANCE_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameInstance {
     pub id: String,
@@ -168,17 +170,21 @@ pub fn list_instances() -> Result<Vec<GameInstance>, LauncherError> {
     Ok(instances)
 }
 
-pub fn save_instances(instances: &[GameInstance]) -> Result<(), LauncherError> {
+fn save_instances(instances: &[GameInstance]) -> Result<(), LauncherError> {
     let path = instances_file();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(instances)?;
-    std::fs::write(&path, content)?;
+    let parent = path.parent().ok_or_else(|| LauncherError::InvalidConfig("Missing instance directory".into()))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), instances)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
 pub fn create_instance(instance: &GameInstance) -> Result<(), LauncherError> {
+    crate::security::sanitizer::sanitize_filename(&instance.id)?;
+    crate::security::sanitizer::sanitize_filename(&instance.version_id)?;
+    let _guard = INSTANCE_WRITES.lock();
     let mut instances = list_instances()?;
     // Check for duplicate id
     if instances.iter().any(|i| i.id == instance.id) {
@@ -187,33 +193,40 @@ pub fn create_instance(instance: &GameInstance) -> Result<(), LauncherError> {
             instance.id
         )));
     }
-    instances.push(instance.clone());
-    save_instances(&instances)?;
     // Create instance directory structure
     paths::ensure_instance_dirs(&instance.id)?;
-    Ok(())
+    instances.push(instance.clone());
+    save_instances(&instances)
 }
 
 pub fn delete_instance(id: &str) -> Result<(), LauncherError> {
+    crate::security::sanitizer::sanitize_filename(id)?;
+    let _guard = INSTANCE_WRITES.lock();
     let mut instances = list_instances()?;
-    instances.retain(|i| i.id != id);
-    save_instances(&instances)?;
-    let instance_dir = paths::get_instance_dir(id);
-    if instance_dir.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&instance_dir) {
-            tracing::warn!("Failed to remove instance directory {}: {}", instance_dir.display(), e);
-        }
+    if !instances.iter().any(|instance| instance.id == id) {
+        return Err(LauncherError::InstanceNotReady(format!("Instance not found: {id}")));
     }
-    Ok(())
+    instances.retain(|i| i.id != id);
+    let instance_dir = paths::get_instance_dir(id);
+    match std::fs::remove_dir_all(&instance_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    save_instances(&instances)
 }
 
 pub fn update_instance(updated: &GameInstance) -> Result<(), LauncherError> {
+    crate::security::sanitizer::sanitize_filename(&updated.id)?;
+    crate::security::sanitizer::sanitize_filename(&updated.version_id)?;
+    let _guard = INSTANCE_WRITES.lock();
     let mut instances = list_instances()?;
     if let Some(idx) = instances.iter().position(|i| i.id == updated.id) {
         instances[idx] = updated.clone();
         save_instances(&instances)?;
+        return Ok(());
     }
-    Ok(())
+    Err(LauncherError::InstanceNotReady(format!("Instance not found: {}", updated.id)))
 }
 
 pub fn get_instance(id: &str) -> Result<Option<GameInstance>, LauncherError> {
@@ -223,6 +236,7 @@ pub fn get_instance(id: &str) -> Result<Option<GameInstance>, LauncherError> {
 
 /// Update the playtime for an instance by adding the given seconds.
 pub fn update_playtime(instance_id: &str, seconds: u64) -> Result<(), LauncherError> {
+    let _guard = INSTANCE_WRITES.lock();
     let mut instances = list_instances()?;
     if let Some(inst) = instances.iter_mut().find(|i| i.id == instance_id) {
         inst.playtime_seconds = inst.playtime_seconds.saturating_add(seconds);
@@ -246,6 +260,7 @@ pub fn check_instance_ready(id: &str) -> Result<bool, LauncherError> {
 
 /// Duplicate an instance with a new name.
 pub fn duplicate_instance(id: &str, new_name: &str) -> Result<GameInstance, LauncherError> {
+    let _guard = INSTANCE_WRITES.lock();
     let instances = list_instances()?;
     let original = instances.iter().find(|i| i.id == id).cloned().ok_or_else(|| {
         LauncherError::InstanceNotReady(format!("Instance not found: {}", id))

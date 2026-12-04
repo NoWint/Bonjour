@@ -2,6 +2,9 @@ import { useState, useMemo } from 'react';
 import { useDownloads } from '../../../../shared/stores/downloadStore';
 import { api } from '../../../../shared/api';
 import { useI18n } from '../../../../shared/i18n';
+import { useToast } from '../../../../shared/stores/toastStore';
+import { formatError } from '../../../../shared/utils/errorMapping';
+import { Pause, Play } from 'lucide-react';
 import styles from './DownloadPanel.module.css';
 
 function formatSpeed(bytesPerSec?: number): string {
@@ -13,6 +16,7 @@ function formatSpeed(bytesPerSec?: number): string {
 
 export function DownloadPanel() {
   const { t } = useI18n();
+  const { addToast } = useToast();
   const { state, removeTask, pauseTask, resumeTask, cancelTask, clearCompleted } = useDownloads();
   const [open, setOpen] = useState(false);
 
@@ -20,6 +24,7 @@ export function DownloadPanel() {
     pending: t('downloadPanel.status.waiting'),
     downloading: t('downloadPanel.status.downloading'),
     paused: t('downloadPanel.status.paused'),
+    cancelling: t('downloadPanel.status.cancelling'),
     complete: t('downloadPanel.status.completed'),
     failed: t('downloadPanel.status.failed'),
     cancelled: t('downloadPanel.status.cancelled'),
@@ -34,7 +39,7 @@ export function DownloadPanel() {
   }
 
   const active = useMemo(
-    () => state.tasks.filter((t) => t.status === 'pending' || t.status === 'downloading' || t.status === 'paused'),
+    () => state.tasks.filter((task) => !['complete', 'failed', 'cancelled'].includes(task.status)),
     [state.tasks],
   );
   const completed = useMemo(
@@ -43,32 +48,34 @@ export function DownloadPanel() {
   );
   const display = useMemo(() => [...active, ...completed.slice(0, 5)], [active, completed]);
 
-  const handlePause = async (taskId: string) => {
-    pauseTask(taskId);
+  const handlePause = async () => {
+    const running = state.tasks.filter((task) => task.status === 'downloading');
     try {
       await api.pauseDownload();
+      for (const task of running) pauseTask(task.id);
     } catch {
-      /* empty */
+      addToast({ type: 'error', title: t('downloadPanel.pause'), message: t('common.error') });
     }
   };
 
-  const handleResume = async (taskId: string) => {
-    resumeTask(taskId);
+  const handleResume = async () => {
+    const paused = state.tasks.filter((task) => task.status === 'paused');
     try {
       await api.resumeDownload();
+      for (const task of paused) resumeTask(task.id);
     } catch {
-      /* empty */
+      addToast({ type: 'error', title: t('downloadPanel.resume'), message: t('common.error') });
     }
   };
 
   const handleCancel = async (taskId: string, url?: string) => {
-    cancelTask(taskId);
-    if (url) {
-      try {
-        await api.cancelDownload(url);
-      } catch {
-        /* empty */
-      }
+    if (!url) return;
+    try {
+      await api.cancelDownload(url);
+      cancelTask(taskId);
+    } catch (error) {
+      const message = formatError(error);
+      addToast({ type: 'error', title: t('downloadPanel.cancel'), message });
     }
   };
 
@@ -95,6 +102,16 @@ export function DownloadPanel() {
                 {active.length > 0 && <span className={styles.header__count}>{t('downloadPanel.activeCount', { count: String(active.length) })}</span>}
               </div>
               <div className={styles.header__actions}>
+                {active.some((task) => task.status === 'downloading') && (
+                  <button className={styles.header__btn} onClick={handlePause} title={t('downloadPanel.pause')}>
+                    <Pause size={13} />
+                  </button>
+                )}
+                {active.some((task) => task.status === 'paused') && (
+                  <button className={styles.header__btn} onClick={handleResume} title={t('downloadPanel.resume')}>
+                    <Play size={13} />
+                  </button>
+                )}
                 {completed.length > 0 && (
                   <button className={styles.header__btn} onClick={clearCompleted}>
                     {t('downloadPanel.clearDone')}
@@ -155,27 +172,7 @@ export function DownloadPanel() {
                         )}
                     </div>
                     <div className={styles.task__actions}>
-                      {task.status === 'downloading' && (
-                        <button
-                          className={styles.task__control}
-                          onClick={() => handlePause(task.id)}
-                          aria-label={t('downloadPanel.pauseAriaLabel')}
-                          title={t('downloadPanel.pause')}
-                        >
-                          {'\u{23F8}'}
-                        </button>
-                      )}
-                      {task.status === 'paused' && (
-                        <button
-                          className={styles.task__control}
-                          onClick={() => handleResume(task.id)}
-                          aria-label={t('downloadPanel.resumeAriaLabel')}
-                          title={t('downloadPanel.resume')}
-                        >
-                          {'\u{25B6}'}
-                        </button>
-                      )}
-                      {(task.status === 'downloading' || task.status === 'paused' || task.status === 'pending') && (
+                      {task.url && (task.status === 'downloading' || task.status === 'paused' || task.status === 'pending') && (
                         <button
                           className={styles.task__control}
                           onClick={() => handleCancel(task.id, task.url)}

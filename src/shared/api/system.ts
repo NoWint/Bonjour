@@ -8,7 +8,6 @@ import type {
   PlaytimeStats,
   MinecraftNewsEntry,
   MinecraftArticle,
-  TerracottaState,
   AppUpdateInfo,
   JreVersionInfo,
   RecommendedConfig,
@@ -35,10 +34,6 @@ export const getBatteryStatus = () =>
   invoke<{ on_battery: boolean; percentage: number; charging: boolean }>('get_battery_status');
 export const cliLaunch = (instanceId: string) => invoke<void>('cli_launch', { instanceId });
 export const getWebApiStatus = () => invoke<{ running: boolean; port: number; token: string }>('get_web_api_status');
-export const listFriends = () =>
-  invoke<Array<{ id: string; name: string; status: string; current_game: string | null }>>('list_friends');
-export const addFriend = (id: string, name: string) => invoke<void>('add_friend', { id, name });
-export const removeFriend = (id: string) => invoke<void>('remove_friend', { id });
 export const startLanDiscovery = () => invoke<void>('start_lan_discovery');
 export const stopLanDiscovery = () => invoke<void>('stop_lan_discovery');
 export const getLanWorlds = () =>
@@ -52,14 +47,6 @@ export const getLanWorlds = () =>
       players_max: number | null;
     }>
   >('get_lan_worlds');
-export const scanP2PPeers = () =>
-  invoke<Array<{ name: string; address: string; available_bytes: number }>>('scan_p2p_peers');
-export const sendFileP2P = (peerAddress: string, filePath: string) =>
-  invoke<void>('send_file_p2p', { peerAddress, filePath });
-export const startDiscordRpc = () => invoke<void>('start_discord_rpc');
-export const stopDiscordRpc = () => invoke<void>('stop_discord_rpc');
-export const updateDiscordPresence = (details: string, state: string) =>
-  invoke<void>('update_discord_presence', { details, state });
 export const nlpSearchContent = (query: string) =>
   invoke<Array<{ slug: string; name: string; relevance: number; interpretation: string }>>('nlp_search_content', {
     query,
@@ -67,14 +54,6 @@ export const nlpSearchContent = (query: string) =>
 export const getMinecraftNews = () => invoke<MinecraftNewsEntry[]>('get_minecraft_news');
 export const getMinecraftArticle = (url: string) => invoke<MinecraftArticle>('get_minecraft_article', { url });
 export const openUrl = (url: string) => invoke<void>('open_url', { url });
-export const downloadTerracotta = () => invoke<void>('download_terracotta');
-export const isTerracottaInstalled = () => invoke<boolean>('is_terracotta_installed');
-export const startTerracotta = () => invoke<number>('start_terracotta');
-export const stopTerracotta = () => invoke<void>('stop_terracotta');
-export const getTerracottaState = () => invoke<TerracottaState>('get_terracotta_state');
-export const terracottaSetHost = () => invoke<void>('terracotta_set_host');
-export const terracottaSetGuest = (room: string) => invoke<void>('terracotta_set_guest', { room });
-export const terracottaSetIdle = () => invoke<void>('terracotta_set_idle');
 export const getDownloadScheduleConfig = () =>
   invoke<{ max_speed_bytes: number; active_during_game: boolean; priority: string }>('get_download_schedule_config');
 export const setDownloadScheduleConfig = (config: {
@@ -107,7 +86,6 @@ export const autoSelectJre = (instanceId: string) =>
 export const downloadJreVersionCmd = (javaVersion: number) =>
   invoke<string>('download_jre_version_cmd', { javaVersion });
 export const listJreVersions = () => invoke<JreVersionInfo[]>('list_jre_versions');
-export const getCachedImage = (url: string) => invoke<string>('get_cached_image', { url });
 export const getRecommendedConfig = () => invoke<RecommendedConfig>('get_recommended_config');
 
 export interface UrlConfigSnapshot {

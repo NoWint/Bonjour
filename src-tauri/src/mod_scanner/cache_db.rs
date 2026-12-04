@@ -1,27 +1,33 @@
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use crate::error::LauncherError;
 use super::models::{ScanResult, ModCacheStats};
 
 pub struct ModCacheDb {
-    conn: Mutex<Connection>,
+    path: PathBuf,
+    conn: Mutex<Option<Connection>>,
 }
 
 impl ModCacheDb {
-    pub fn open(data_dir: &std::path::Path) -> Result<Self, LauncherError> {
-        let db_path = data_dir.join("bonnext.db");
-        let conn = Connection::open(&db_path)
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            path: data_dir.join("bonnext.db"),
+            conn: Mutex::new(None),
+        }
+    }
+
+    fn open(path: &Path) -> Result<Connection, LauncherError> {
+        let conn = Connection::open(path)
             .map_err(|e| LauncherError::Database(format!("Failed to open database: {}", e)))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             .map_err(|e| LauncherError::Database(format!("PRAGMA failed: {}", e)))?;
-        let db = Self { conn: Mutex::new(conn) };
-        db.init_tables()?;
-        Ok(db)
+        Self::init_tables(&conn)?;
+        Ok(conn)
     }
 
-    fn init_tables(&self) -> Result<(), LauncherError> {
-        let conn = self.get_conn()?;
+    fn init_tables(conn: &Connection) -> Result<(), LauncherError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS mod_cache (
                 hash TEXT PRIMARY KEY,
@@ -56,8 +62,13 @@ impl ModCacheDb {
         Ok(())
     }
 
-    pub fn get_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LauncherError> {
-        self.conn.lock().map_err(|e| LauncherError::Database(format!("Lock poisoned: {}", e)))
+    pub fn get_conn(&self) -> Result<MappedMutexGuard<'_, Connection>, LauncherError> {
+        let mut conn = self.conn.lock();
+        if conn.is_none() {
+            *conn = Some(Self::open(&self.path)?);
+        }
+        MutexGuard::try_map(conn, Option::as_mut)
+            .map_err(|_| LauncherError::Database("Database connection unavailable".into()))
     }
 
     pub fn get_mod_cache(&self, hash: &str) -> Result<Option<ScanResult>, LauncherError> {
