@@ -1,84 +1,51 @@
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect } from 'react';
 
 interface ShortcutHandlers {
-  navigate: (id: string, params?: Record<string, string>) => void;
-  setSearchOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  navigate: (path: string) => void;
+  navigation: { path: string; shortcut?: string }[];
+  setSearchOpen: (update: (previous: boolean) => boolean) => void;
+  searchOpen: boolean;
   enabled: boolean;
+}
+
+export function primaryShortcutLabel(key: string): string {
+  return /Mac|iPhone|iPad/.test(navigator.platform) ? `\u2318${key}` : `Ctrl+${key}`;
 }
 
 export function useShortcutBindings({
   navigate,
+  navigation,
   setSearchOpen,
+  searchOpen,
   enabled,
 }: ShortcutHandlers) {
-  const refs = useRef({ navigate, setSearchOpen, enabled });
-  refs.current = { navigate, setSearchOpen, enabled };
-
-  const handler = useCallback((e: KeyboardEvent) => {
-    if (!refs.current.enabled || e.defaultPrevented || e.altKey) return;
-
-    const target = e.target instanceof HTMLElement ? e.target : null;
-    const tag = target?.tagName;
-    const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable;
-
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-      if (isInput) return;
-      e.preventDefault();
-      refs.current.setSearchOpen((prev) => !prev);
-      return;
-    }
-
-    if (e.key === 'Escape') {
-      refs.current.setSearchOpen(false);
-      return;
-    }
-
-    if (isInput) return;
-
-    if (e.metaKey || e.ctrlKey) {
-      switch (e.key.toLowerCase()) {
-        case 'h': {
-          e.preventDefault();
-          refs.current.navigate('home');
-          break;
-        }
-        case 'i': {
-          e.preventDefault();
-          refs.current.navigate('instances');
-          break;
-        }
-        case 'v': {
-          e.preventDefault();
-          refs.current.navigate('versions');
-          break;
-        }
-        case 'n': {
-          e.preventDefault();
-          refs.current.navigate('new_instance');
-          break;
-        }
-        case ',': {
-          e.preventDefault();
-          refs.current.navigate('settings');
-          break;
-        }
-        case 'l':
-          e.preventDefault();
-          refs.current.navigate('library');
-          break;
-        case 'm': {
-          e.preventDefault();
-          refs.current.navigate('mods');
-          break;
-        }
-      }
-      return;
-    }
-
-  }, []);
-
   useEffect(() => {
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, []);
+    if (!enabled) return;
+
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (!event.metaKey && !event.ctrlKey) return;
+      if (!searchOpen && document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+
+      const key = event.key.toLowerCase();
+      if ((!event.shiftKey && key === 'k') || (event.shiftKey && key === 'p')) {
+        event.preventDefault();
+        setSearchOpen((open) => !open);
+        return;
+      }
+
+      if (event.shiftKey || searchOpen) return;
+      const target = event.target;
+      if (target instanceof HTMLElement &&
+          (target.closest('input, textarea, select') || target.isContentEditable)) return;
+
+      const item = navigation.find((entry) => entry.shortcut?.toLowerCase() === key);
+      if (!item) return;
+      event.preventDefault();
+      navigate(item.path);
+    };
+
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [enabled, navigate, navigation, searchOpen, setSearchOpen]);
 }

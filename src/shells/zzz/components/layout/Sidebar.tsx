@@ -1,24 +1,20 @@
 import { useRef, useCallback } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { User, Bot } from 'lucide-react';
+import { User, Bot, Search } from 'lucide-react';
 import { useI18n } from '../../../../shared/i18n';
+import { primaryShortcutLabel } from '../../../../shared/hooks/useKeyboardShortcuts';
 import { useTheme, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX } from '../../../../shared/stores/themeStore';
+import type { NavigationItem } from '../palette/paletteEntries';
 import styles from './Sidebar.module.css';
 
-interface NavItem {
-  id: string;
-  label: string;
-  shortcut?: string;
-  path: string;
-}
-
 interface SidebarProps {
-  navItems: NavItem[];
+  navItems: NavigationItem[];
   username?: string;
   accountType?: string;
   totalPlaytimeHours?: number;
   onAIToggle?: () => void;
+  onSearch: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -27,6 +23,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accountType = 'OFFLINE',
   totalPlaytimeHours = 0,
   onAIToggle,
+  onSearch,
 }) => {
   const { t } = useI18n();
   const location = useLocation();
@@ -97,6 +94,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <span className={styles.sidebar__logoText}>BONNEXT</span>
       </div>
 
+      <button
+        type="button"
+        className={styles.sidebar__search}
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          onSearch();
+        }}
+        aria-label={t('launcherPalette.title')}
+        aria-keyshortcuts="Meta+K Control+K"
+        title={t('launcherPalette.title')}
+      >
+        <Search size={15} aria-hidden="true" />
+        <span>{t('common.search')}</span>
+        <kbd aria-hidden="true">{primaryShortcutLabel('K')}</kbd>
+      </button>
+
       <nav className={styles.sidebar__nav} aria-label={t('sidebar.nav.ariaLabel')}>
         {mainItems.map((item) => {
           const isActive = getIsActive(item.path);
@@ -116,7 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               )}
               <span>{item.label}</span>
-              {item.shortcut && <span className={styles.sidebar__navShortcut}>^{item.shortcut}</span>}
+              {item.shortcut && <span className={styles.sidebar__navShortcut}>{primaryShortcutLabel(item.shortcut)}</span>}
             </NavLink>
           );
         })}

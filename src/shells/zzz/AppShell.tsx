@@ -14,27 +14,11 @@ import { UpdateNotification, OnboardingWizard, isOnboardingForceShow, isOnboardi
 import { AppRoutes } from '../../app/components/AppRoutes';
 import { usePluginSidebarItems } from '../../app/hooks/usePluginSidebarItems';
 import LoginPage from './pages/LoginPage';
+import type { NavigationItem } from './components/palette/paletteEntries';
 
 // 覆盖层组件懒加载：这些组件仅在用户交互时显示，无需进入首屏 bundle。
-const CommandPalette = lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
-const SearchPalette = lazy(() => import('./components/ui/SearchPalette').then(m => ({ default: m.SearchPalette })));
+const LauncherPalette = lazy(() => import('./components/palette/LauncherPalette'));
 const ChatPanel = lazy(() => import('./components/ai/ChatPanel').then(m => ({ default: m.ChatPanel })));
-
-const PAGE_ID_TO_PATH: Record<string, string> = {
-  home: '/home',
-  marketplace: '/mods',
-  collections: '/mods',
-  instances: '/instances',
-  new_instance: '/instances/new',
-  instance_detail: '/instances',
-  content_detail: '/mods',
-  library: '/library',
-  versions: '/versions',
-  servers: '/servers',
-  settings: '/settings',
-  mods: '/mods',
-  store: '/mods',
-};
 
 function ZZZAppShell() {
   const { state: authState } = useAuth();
@@ -66,16 +50,12 @@ function ZZZAppShell() {
     setOnboardingOpen(false);
   };
 
-  const navigateTo = (id: string) => {
-    navigate(PAGE_ID_TO_PATH[id] || `/${id}`);
-  };
-
   // 核心导航项（不可插件化）
   const coreNavItems = useMemo(
     () => [
       { id: 'home', label: t('nav.home'), shortcut: 'H', path: '/home' },
       { id: 'instances', label: t('nav.instances'), shortcut: 'I', path: '/instances' },
-      { id: 'versions', label: t('nav.versions'), shortcut: 'V', path: '/versions' },
+      { id: 'versions', label: t('nav.versions'), path: '/versions' },
       { id: 'mods', label: t('nav.marketplace'), shortcut: 'M', path: '/mods' },
       { id: 'library', label: t('nav.library'), shortcut: 'L', path: '/library' },
       { id: 'settings', label: t('nav.settings'), shortcut: ',', path: '/settings' },
@@ -105,10 +85,17 @@ function ZZZAppShell() {
     return merged;
   }, [coreNavItems, pluginSidebarItems]);
 
+  const paletteNavigation = useMemo<NavigationItem[]>(
+    () => [{ id: 'new_instance', label: t('searchPalette.newInstance'), shortcut: 'N', path: '/instances/new' }, ...navItems],
+    [navItems, t],
+  );
+
   useShortcutBindings({
-    navigate: navigateTo,
+    navigate,
+    navigation: paletteNavigation,
     setSearchOpen,
-    enabled: !!authState.currentUser,
+    searchOpen,
+    enabled: !!authState.currentUser && !onboardingOpen,
   });
 
   // totalPlaytimeHours 必须在 early return 之前调用，否则当 authState.currentUser
@@ -149,6 +136,7 @@ function ZZZAppShell() {
             accountType={authState.currentUser.access_token?.startsWith('offline_') ? 'OFFLINE' : 'MICROSOFT'}
             totalPlaytimeHours={totalPlaytimeHours}
             onAIToggle={toggleAIPanel}
+            onSearch={() => setSearchOpen(true)}
           />
           <main id="main-content" className="app-main app-main--minimalist-home">
             <ErrorBoundary>
@@ -164,6 +152,7 @@ function ZZZAppShell() {
             accountType={authState.currentUser.access_token?.startsWith('offline_') ? 'OFFLINE' : 'MICROSOFT'}
             totalPlaytimeHours={totalPlaytimeHours}
             onAIToggle={toggleAIPanel}
+            onSearch={() => setSearchOpen(true)}
           />
           <main id="main-content" className={`app-main ${state.isOpen ? 'app-main--ai-open' : ''}`}>
             <div className="decorative-rect decorative-rect--top-right" />
@@ -176,23 +165,20 @@ function ZZZAppShell() {
         </div>
       )}
 
-      <Suspense fallback={null}>
-        <SearchPalette
-          open={searchOpen}
-          onClose={() => setSearchOpen(false)}
-          instances={instState.instances}
-          versions={[]}
-          navigate={navigateTo}
-        />
-      </Suspense>
+      {searchOpen && !onboardingOpen && (
+        <Suspense fallback={null}>
+          <LauncherPalette
+            onClose={() => setSearchOpen(false)}
+            navigation={paletteNavigation}
+            instances={instState.instances}
+          />
+        </Suspense>
+      )}
 
       <Suspense fallback={null}>
         <ChatPanel />
       </Suspense>
       <UpdateNotification />
-      <Suspense fallback={null}>
-        <CommandPalette />
-      </Suspense>
       <DownloadPanel />
       <OnboardingWizard open={onboardingOpen} onClose={handleCloseOnboarding} />
     </>

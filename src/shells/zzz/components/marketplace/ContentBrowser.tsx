@@ -22,15 +22,17 @@ import {
 
 interface ContentBrowserProps {
   contentType: ContentType;
+  initialQuery?: string;
   /** 是否显示 Discover/Results 子视图切换器，默认 true */
   showSubViewSwitch?: boolean;
 }
 
-export default function ContentBrowser({ contentType, showSubViewSwitch = true }: ContentBrowserProps) {
+export default function ContentBrowser({ contentType, initialQuery = '', showSubViewSwitch = true }: ContentBrowserProps) {
   const navigate = useNavigate();
   const [state, dispatch] = useReducer(marketplaceReducer, {
     ...INITIAL_STATE,
     activeTab: contentType,
+    searchQuery: initialQuery,
     subView: 'results',
   });
 

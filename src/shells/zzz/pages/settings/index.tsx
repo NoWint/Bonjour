@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, Suspense, lazy, type LazyExoticComponent, type ComponentType } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { formatError } from '../../../../shared/utils/errorMapping';
 import { formatDate } from '../../../../shared/utils/format';
 import { useFormField } from '../../../../shared/hooks/useFormField';
@@ -76,6 +76,8 @@ function getSuitabilityBadge(
 
 export default function SettingsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedSection = searchParams.get('section');
   const { state: authState, logout, switchAccount } = useAuth();
   const { state: cfgState, saveConfig, reloadConfig } = useConfig();
   const {
@@ -484,6 +486,16 @@ export default function SettingsPage() {
     ],
     [t],
   );
+
+  const settingsReady = !!localConfig && !!auth;
+  useEffect(() => {
+    if (!settingsReady || !requestedSection) return;
+    const section = document.getElementById(requestedSection);
+    if (!section?.closest(`.${styles.page}`)) return;
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
+    section.scrollIntoView({ block: 'start' });
+  }, [requestedSection, settingsReady]);
 
   if (!localConfig || !auth) {
     return (

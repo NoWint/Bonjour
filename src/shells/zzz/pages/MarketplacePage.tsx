@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useInstances } from '../../../shared/stores/instanceStore';
 import { useI18n } from '../../../shared/i18n';
 import { SectionHeader } from '../components/layout';
@@ -16,7 +15,8 @@ export default function MarketplacePage() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { state: instanceState } = useInstances();
-  const [activeTab, setActiveTab] = useState<MarketTab>('mod');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const modQuery = searchParams.get('q') ?? '';
 
   const hasInstances = instanceState.instances.length > 0;
 
@@ -28,6 +28,7 @@ export default function MarketplacePage() {
     { id: 'collections', label: t('sidebar.collections'), icon: 'heart' },
   ];
 
+  const activeTab = sidebarItems.find(({ id }) => id === searchParams.get('tab'))?.id ?? 'mod';
   const isContentTab = activeTab !== 'collections';
 
   return (
@@ -39,7 +40,7 @@ export default function MarketplacePage() {
             <button
               key={item.id}
               className={`${styles.sidebarItem} ${activeTab === item.id ? styles.sidebarItemActive : ''}`}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => activeTab !== item.id && setSearchParams({ tab: item.id })}
             >
               <Icon name={item.icon as never} size={14} />
               <span>{item.label}</span>
@@ -58,7 +59,7 @@ export default function MarketplacePage() {
           </div>
         )}
 
-        {activeTab === 'mod' && hasInstances && <ContentBrowser contentType="mod" />}
+        {activeTab === 'mod' && hasInstances && <ContentBrowser key={modQuery} contentType="mod" initialQuery={modQuery} />}
         {activeTab === 'resourcepack' && hasInstances && <ContentBrowser contentType="resourcepack" />}
         {activeTab === 'shader' && hasInstances && <ContentBrowser contentType="shader" />}
         {activeTab === 'world' && hasInstances && <ContentBrowser contentType="datapack" />}
