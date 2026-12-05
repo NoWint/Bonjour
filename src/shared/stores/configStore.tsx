@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useMemo } from 'react';
 import { api, type AppConfig } from '../api';
+import { formatError } from '../utils/errorMapping';
 
 interface ConfigState {
   config: AppConfig | null;
@@ -17,7 +18,7 @@ export function configReducer(state: ConfigState, action: ConfigAction): ConfigS
     case 'SET_CONFIG':
       return { ...state, config: action.config, loading: false, error: '' };
     case 'SET_LOADING':
-      return { ...state, loading: action.loading };
+      return { ...state, loading: action.loading, error: action.loading ? '' : state.error };
     case 'SET_ERROR':
       return { ...state, error: action.error, loading: false };
     default:
@@ -36,12 +37,12 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(configReducer, { config: null, loading: true, error: '' });
 
   const reloadConfig = useCallback(async () => {
+    dispatch({ type: 'SET_LOADING', loading: true });
     try {
       const c = await api.getConfig();
       dispatch({ type: 'SET_CONFIG', config: c });
     } catch (e) {
-      dispatch({ type: 'SET_LOADING', loading: false });
-      dispatch({ type: 'SET_ERROR', error: e instanceof Error ? e.message : 'Failed to load config' });
+      dispatch({ type: 'SET_ERROR', error: formatError(e) });
     }
   }, []);
 
@@ -49,21 +50,10 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
     reloadConfig();
   }, [reloadConfig]);
 
-  const saveConfig = useCallback(
-    async (config: AppConfig) => {
-      const previousConfig = state.config;
-      dispatch({ type: 'SET_CONFIG', config });
-      try {
-        await api.saveConfig(config);
-      } catch (e) {
-        if (previousConfig) {
-          dispatch({ type: 'SET_CONFIG', config: previousConfig });
-        }
-        dispatch({ type: 'SET_ERROR', error: e instanceof Error ? e.message : 'Failed to save config' });
-      }
-    },
-    [state.config],
-  );
+  const saveConfig = useCallback(async (config: AppConfig) => {
+    await api.saveConfig(config);
+    dispatch({ type: 'SET_CONFIG', config });
+  }, []);
 
   const updateConfigOptimistic = useCallback(
     async (updates: Partial<AppConfig>) => {

@@ -176,6 +176,15 @@
   gap: 4px;
 }
 
+.loadState {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 40px 16px;
+  color: var(--color-text);
+  text-align: center;
+}
+
 .errorBox {
   color: var(--color-error);
   font-size: 0.6em;

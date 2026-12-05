@@ -77,7 +77,7 @@ function getSuitabilityBadge(
 export default function SettingsPage() {
   const navigate = useNavigate();
   const { state: authState, logout, switchAccount } = useAuth();
-  const { state: cfgState, saveConfig } = useConfig();
+  const { state: cfgState, saveConfig, reloadConfig } = useConfig();
   const {
     state: { instances },
   } = useInstances();
@@ -297,6 +297,7 @@ export default function SettingsPage() {
   const handleSave = async () => {
     if (!localConfig) return;
     setSaving(true);
+    setSaved(false);
     setError('');
     try {
       await saveConfig(localConfig);
@@ -359,11 +360,6 @@ export default function SettingsPage() {
       return next;
     });
   };
-
-  if (!localConfig || !auth)
-    return (
-      <div style={{ color: '#555', fontSize: '0.7em', padding: 40, textAlign: 'center' }}>{t('common.loading')}</div>
-    );
 
   const formatBytes = (bytes: number): string => {
     if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
@@ -488,6 +484,21 @@ export default function SettingsPage() {
     ],
     [t],
   );
+
+  if (!localConfig || !auth) {
+    return (
+      <div className={styles.loadState}>
+        {cfgState.error ? (
+          <>
+            <p role="alert">{cfgState.error}</p>
+            <Button variant="secondary" size="sm" onClick={reloadConfig}>{t('common.retry')}</Button>
+          </>
+        ) : (
+          <p role="status">{t('common.loading')}</p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={styles.page}>
@@ -1467,7 +1478,6 @@ export default function SettingsPage() {
                       strict_verification: true,
                     },
                   };
-                  setLocalConfig(updatedConfig);
                   await saveConfig(updatedConfig);
                 }
                 // 4. 刷新安全评分
