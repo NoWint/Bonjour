@@ -43,6 +43,26 @@ pub struct InstanceSettings {
     pub debug_port: Option<u16>,
 }
 
+pub(crate) fn resolve_java_path(
+    cfg: &config::AppConfig,
+    instance_java: Option<&str>,
+) -> Result<PathBuf, LauncherError> {
+    let configured = if cfg.force_java_path {
+        cfg.java_path.as_deref()
+    } else {
+        instance_java
+    };
+    if let Some(path) = configured.map(PathBuf::from).filter(|path| path.is_file()) {
+        return Ok(path);
+    }
+    match java::find_java() {
+        Ok(path) => Ok(path),
+        // The launcher checks managed runtimes and can supply Java on first launch.
+        Err(LauncherError::JavaNotFound) => Ok(PathBuf::from("java")),
+        Err(error) => Err(error),
+    }
+}
+
 impl LaunchContext {
     pub fn build(
         version: ResolvedVersion,
@@ -54,28 +74,7 @@ impl LaunchContext {
     ) -> Result<Self, LauncherError> {
         let cfg = config::load_config()?;
 
-        let java_path = if cfg.force_java_path {
-            if let Some(ref forced_java) = cfg.java_path {
-                let p = PathBuf::from(forced_java);
-                if p.exists() {
-                    p
-                } else {
-                    tracing::warn!("Forced Java path does not exist: {}", forced_java);
-                    java::find_java()?
-                }
-            } else {
-                java::find_java()?
-            }
-        } else if let Some(ref inst) = instance {
-            if let Some(ref custom_java) = inst.java_path {
-                let p = PathBuf::from(custom_java);
-                if p.exists() { p } else { java::find_java()? }
-            } else {
-                java::find_java()?
-            }
-        } else {
-            java::find_java()?
-        };
+        let java_path = resolve_java_path(&cfg, instance.as_ref().and_then(|settings| settings.java_path.as_deref()))?;
 
         let max_memory = if cfg.force_memory {
             cfg.max_memory

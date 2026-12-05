@@ -2,7 +2,7 @@ use crate::auth;
 use crate::download::queue::{DownloadControlState, DownloadProgress, DownloadQueue};
 use crate::error::LauncherError;
 use crate::instance;
-use crate::launch::args::{InstanceSettings, LaunchContext};
+use crate::launch::args::{resolve_java_path, InstanceSettings, LaunchContext};
 use crate::launch::process::LaunchProcess;
 use crate::launch::state::LaunchState;
 use crate::loader;
@@ -421,7 +421,8 @@ async fn launch_game_inner(
         .join(&version_id)
         .join(format!("{}.jar", version_id));
 
-    let details = if !client_jar_path.exists() {
+    let client_already_installed = tokio::fs::try_exists(&client_jar_path).await?;
+    let details = if !client_already_installed {
         launcher.set_state(LaunchState::Downloading)?;
         tracing::info!("Client JAR not found, downloading version {} first", version_id);
         // 复用 tauri::State 中托管的 DownloadControlState：此前 new() 了一个
@@ -444,7 +445,7 @@ async fn launch_game_inner(
     // 之前出现过 assets 下载中断导致 72% 文件缺失，MC 启动后因 NoSuchFileException 崩溃。
     // 启动前检查并下载缺失的 asset 文件，避免 MC 因资源缺失而崩溃。
     // 只在 client JAR 已存在（跳过完整下载流程）时检查，避免与 download_version_inner 重复。
-    if client_jar_path.exists() {
+    if client_already_installed {
         verify_and_download_assets(&_app, &resolved.asset_index, control).await?;
     }
 
@@ -558,7 +559,10 @@ async fn launch_game_inner(
     }
 
     let instance_settings = InstanceSettings { id: instance_id.clone(), max_memory, min_memory, java_path, jvm_args, user_type: Some(user_type), debug_mode: None, debug_port: None };
-    let ctx = LaunchContext::build(resolved, original_version_id, username, uuid, access_token, Some(instance_settings))?;
+    let ctx = tokio::task::spawn_blocking(move || {
+        LaunchContext::build(resolved, original_version_id, username, uuid, access_token, Some(instance_settings))
+    })
+    .await??;
     if let Some(post) = post_cmd {
         launcher.set_post_exit_command(post);
     }
@@ -597,9 +601,10 @@ async fn verify_and_download_assets(
     let total_objects = asset_object_tasks.len();
 
     // 只检查文件存在性（不校验 SHA1），过滤出缺失的文件
-    let missing_tasks: Vec<_> = asset_object_tasks.into_iter()
-        .filter(|t| !t.target_path.exists())
-        .collect();
+    let missing_tasks: Vec<_> = tokio::task::spawn_blocking(move || {
+        asset_object_tasks.into_iter().filter(|task| !task.target_path.is_file()).collect()
+    })
+    .await?;
 
     if missing_tasks.is_empty() {
         tracing::info!("Assets verification passed: all {} files present", total_objects);
@@ -924,71 +929,55 @@ pub async fn pre_launch_check(
     state: tauri::State<'_, AppState>,
     instance_id: String,
 ) -> Result<PreLaunchReport, LauncherError> {
-    let mut items: Vec<PreLaunchCheckItem> = Vec::new();
-    let mut has_fail = false;
-
-    {
+    let busy_state = {
         let games = state.running_games.lock();
-        if let Some(game) = games.get(&instance_id) {
-            let s = game.state.lock();
-            if s.is_busy() {
-                items.push(PreLaunchCheckItem {
-                    name: "game_already_running".into(),
-                    status: "fail".into(),
-                    message: format!("Game is already running (state: {:?})", *s),
-                });
-                has_fail = true;
-            } else {
-                items.push(PreLaunchCheckItem {
-                    name: "game_already_running".into(),
-                    status: "pass".into(),
-                    message: "No game instance currently running".into(),
-                });
-            }
-        } else {
-            items.push(PreLaunchCheckItem {
+        games.get(&instance_id).and_then(|game| {
+            let current = *game.state.lock();
+            (current.is_busy() || game.pid != 0).then_some(current)
+        })
+    };
+
+    if let Some(current) = busy_state {
+        return Ok(PreLaunchReport {
+            can_launch: false,
+            items: vec![PreLaunchCheckItem {
                 name: "game_already_running".into(),
-                status: "pass".into(),
-                message: "No game instance currently running".into(),
-            });
-        }
+                status: "fail".into(),
+                message: format!("Game is already running (state: {current:?})"),
+            }],
+        });
     }
 
-    match std::net::TcpListener::bind("127.0.0.1:25565") {
-        Ok(_) => {
-            items.push(PreLaunchCheckItem {
-                name: "port_availability".into(),
-                status: "pass".into(),
-                message: "Port 25565 is available".into(),
-            });
-        }
-        Err(_) => {
-            items.push(PreLaunchCheckItem {
-                name: "port_availability".into(),
-                status: "warn".into(),
-                message: "Port 25565 is in use (multiplayer may not work)".into(),
-            });
-        }
-    }
+    tokio::task::spawn_blocking(move || inspect_launch_environment(&instance_id)).await?
+}
 
-    let inst = instance::manager::get_instance(&instance_id)
-        .ok()
-        .flatten();
-
-    let cfg = crate::config::load_config().unwrap_or_default();
-    let max_memory_mb = inst.as_ref().map(|i| i.max_memory).unwrap_or(cfg.max_memory);
+fn inspect_launch_environment(instance_id: &str) -> Result<PreLaunchReport, LauncherError> {
+    let Some(inst) = instance::manager::get_instance(instance_id)? else {
+        return Ok(PreLaunchReport {
+            can_launch: false,
+            items: vec![PreLaunchCheckItem {
+                name: "instance_exists".into(),
+                status: "fail".into(),
+                message: "Instance not found".into(),
+            }],
+        });
+    };
+    let mut items = Vec::new();
+    let cfg = crate::config::load_config()?;
+    let max_memory_mb = if cfg.force_memory { cfg.max_memory } else { inst.max_memory };
 
     let game_dir = paths::get_game_dir();
     let available_result = {
         let disks = sysinfo::Disks::new_with_refreshed_list();
-        disks.iter().find(|d: &&sysinfo::Disk| d.mount_point() == game_dir || game_dir.starts_with(d.mount_point()))
-            .map(|d: &sysinfo::Disk| d.available_space())
-            .or_else(|| disks.iter().find(|d: &&sysinfo::Disk| d.mount_point() == std::path::Path::new("/")).map(|d: &sysinfo::Disk| d.available_space()))
+        disks.iter()
+            .filter(|disk| game_dir.starts_with(disk.mount_point()))
+            .max_by_key(|disk| disk.mount_point().components().count())
+            .map(|disk| disk.available_space())
     };
     match available_result {
         Some(available) => {
             let available_mb = available / 1_048_576;
-            let required_mb = (max_memory_mb as u64) + 512;
+            let required_mb = 512;
             if available_mb < required_mb {
                 items.push(PreLaunchCheckItem {
                     name: "disk_space".into(),
@@ -1012,106 +1001,52 @@ pub async fn pre_launch_check(
         }
     }
 
-    {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        let available_mb = sys.available_memory() / 1024;
-        if available_mb < (max_memory_mb as u64) {
-            items.push(PreLaunchCheckItem {
-                name: "system_memory".into(),
-                status: "warn".into(),
-                message: format!("Available RAM {}MB < configured {}MB", available_mb, max_memory_mb),
-            });
-        } else {
-            items.push(PreLaunchCheckItem {
-                name: "system_memory".into(),
-                status: "pass".into(),
-                message: format!("Available RAM: {}MB (configured: {}MB)", available_mb, max_memory_mb),
-            });
-        }
-    }
-
-    if let Some(ref inst) = inst {
-        let java_path = inst.java_path.as_ref()
-            .or(cfg.java_path.as_ref())
-            .map(|p| std::path::PathBuf::from(p))
-            .unwrap_or_else(|| crate::platform::java::find_java().unwrap_or_else(|_| std::path::PathBuf::from("java")));
-
-        let current_java = crate::platform::java::check_java_version(&java_path);
-        let version_id = &inst.version_id;
-
-        let required_java: u32 = if version_id.starts_with("1.") {
-            8
-        } else {
-            let minor: u32 = version_id.split('.').nth(1).and_then(|s| s.parse().ok()).unwrap_or(17);
-            if minor >= 21 { 21 }
-            else if minor >= 17 { 17 }
-            else if minor >= 16 { 16 }
-            else { 8 }
-        };
-
-        match current_java {
-            Some(ver) => {
-                if ver < required_java {
-                    items.push(PreLaunchCheckItem {
-                        name: "java_version".into(),
-                        status: "fail".into(),
-                        message: format!("Java {} found, but Java {}+ required for MC {}", ver, required_java, version_id),
-                    });
-                    has_fail = true;
-                } else {
-                    items.push(PreLaunchCheckItem {
-                        name: "java_version".into(),
-                        status: "pass".into(),
-                        message: format!("Java {} (requires {}+)", ver, required_java),
-                    });
-                }
-            }
-            None => {
-                items.push(PreLaunchCheckItem {
-                    name: "java_version".into(),
-                    status: "warn".into(),
-                    message: "Could not detect Java version".into(),
-                });
-            }
-        }
-
-        let version_dir = paths::get_versions_dir().join(version_id);
-        let client_jar = version_dir.join(format!("{}.jar", version_id));
-        if client_jar.exists() {
-            items.push(PreLaunchCheckItem {
-                name: "essential_files".into(),
-                status: "pass".into(),
-                message: "Client JAR present".into(),
-            });
-        } else {
-            items.push(PreLaunchCheckItem {
-                name: "essential_files".into(),
-                status: "fail".into(),
-                message: format!("Client JAR missing: {}", client_jar.display()),
-            });
-            has_fail = true;
-        }
-
-        let version_json = version_dir.join(format!("{}.json", version_id));
-        if !version_json.exists() {
-            items.push(PreLaunchCheckItem {
-                name: "version_json".into(),
-                status: "warn".into(),
-                message: "Version JSON missing (will be downloaded on launch)".into(),
-            });
-        }
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let available_mb = sys.available_memory() / 1_048_576;
+    let memory_status = if available_mb < u64::from(max_memory_mb) {
+        "warn"
     } else {
+        "pass"
+    };
+    items.push(PreLaunchCheckItem {
+        name: "system_memory".into(),
+        status: memory_status.into(),
+        message: format!("Available RAM: {available_mb} MB (configured: {max_memory_mb} MB)"),
+    });
+
+    let version_id = &inst.version_id;
+    let version_dir = paths::get_versions_dir().join(version_id);
+    let client_present = version_dir.join(format!("{version_id}.jar")).is_file();
+    let local_version = version::resolver::load_local_version(version_id);
+    items.push(PreLaunchCheckItem {
+        name: "essential_files".into(),
+        status: "pass".into(),
+        message: if client_present && local_version.is_some() {
+            "Client files present".into()
+        } else {
+            "Missing client files will be downloaded on launch".into()
+        },
+    });
+
+    if let Some(details) = local_version {
+        let required = details.java_version.major_version;
+        let java_path = resolve_java_path(&cfg, inst.java_path.as_deref())?;
+        let detected = crate::platform::java::check_java_version(&java_path);
+        let message = if let Some(found) = detected.filter(|found| *found >= required) {
+            format!("Java {found} (requires {required}+)")
+        } else {
+            format!("Java {required}+ will be prepared on launch")
+        };
         items.push(PreLaunchCheckItem {
-            name: "instance_exists".into(),
-            status: "fail".into(),
-            message: "Instance not found".into(),
+            name: "java_version".into(),
+            status: "pass".into(),
+            message,
         });
-        has_fail = true;
     }
 
     Ok(PreLaunchReport {
-        can_launch: !has_fail,
+        can_launch: true,
         items,
     })
 }

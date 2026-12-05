@@ -114,7 +114,9 @@ impl LaunchProcess {
 
         // Auto-download JRE if system Java is missing or too old
         let required_java = ctx.version.java_version.major_version;
-        let current_java_ver = platform::java::check_java_version(&ctx.java_path);
+        let java_path = ctx.java_path.clone();
+        let current_java_ver =
+            tokio::task::spawn_blocking(move || platform::java::check_java_version(&java_path)).await?;
         let need_jre = current_java_ver.is_none_or(|v| v < required_java);
 
         if need_jre {
@@ -453,16 +455,6 @@ impl LaunchProcess {
 
         if !ctx.natives_dir.exists() || ctx.natives_dir.read_dir().map(|mut d| d.next().is_none()).unwrap_or(true) {
             missing.push(format!("natives dir empty: {}", ctx.natives_dir.display()));
-        }
-
-        if let Some(java_ver) = platform::java::check_java_version(&ctx.java_path) {
-            let required = ctx.version.java_version.major_version;
-            if java_ver < required {
-                tracing::warn!(
-                    "Java {} may be incompatible with Minecraft {} (requires Java {})",
-                    java_ver, ctx.version.id, required
-                );
-            }
         }
 
         missing
