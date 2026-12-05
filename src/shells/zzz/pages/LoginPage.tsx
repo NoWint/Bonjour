@@ -182,7 +182,7 @@ export default function LoginPage() {
         {/* Logo */}
         <div className={styles.logoRow}>
           <div className={`${styles.logoHex} ${busy ? '' : 'breathe-strong'}`} />
-          <span className={styles.logoText}>BONNEXT</span>
+          <span className={styles.logoText}>BONJOUR</span>
           <span className={styles.logoVersion}>{t('app.version')}</span>
         </div>
 

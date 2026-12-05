@@ -41,10 +41,10 @@ export function TitleBar() {
       <div className={styles.titleLeft} data-tauri-drag-region>
         {!isMacOS && <div className={styles.logoDiamond} data-tauri-drag-region />}
         <span className={styles.appName} data-tauri-drag-region>
-          BONNEXT
+          BONJOUR
         </span>
         <span className={styles.appVersion} data-tauri-drag-region>
-          v0.0.5
+          v{import.meta.env.VITE_APP_VERSION}
         </span>
       </div>
 

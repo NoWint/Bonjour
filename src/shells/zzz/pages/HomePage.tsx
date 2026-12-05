@@ -17,7 +17,7 @@ import { useToast } from '../../../shared/stores/toastStore';
 import { useI18n } from '../../../shared/i18n';
 import { useGreeting } from '../../../shared/hooks/useGreeting';
 import { useLaunch } from '../../../shared/stores/launchStore';
-import { Heading, SubLabel, AccentCorner, Ticker } from '../components/layout';
+import { Heading, SubLabel, AccentCorner } from '../components/layout';
 import { StatusDot, Badge, ProgressBar, Tooltip, Modal } from '../components/ui';
 import { Button } from '../components/ui';
 import { Icon } from '../components/ui/Icon';
@@ -29,54 +29,6 @@ import GameConsole from '../components/ui/GameConsole';
 import { SkinViewer3D } from '../components/ui';
 import { relativeTime } from '../../../shared/utils/time';
 import styles from './HomePage.module.css';
-
-const BANNER_SLIDES = [
-  {
-    label: 'Featured',
-    title: 'Minecraft 1.21 Tricky Trials',
-    desc: 'Explore trial chambers, battle the breeze, and craft with new copper blocks.',
-    theme: 1,
-  },
-  {
-    label: 'Performance',
-    title: 'Sodium 0.7 Released',
-    desc: 'Up to 40% FPS improvement. Now on Fabric, Quilt, and NeoForge.',
-    theme: 2,
-  },
-  {
-    label: 'Community',
-    title: 'Create Mod 6.0',
-    desc: 'Mechanical marvels expanded. New logistics, trains, and contraptions.',
-    theme: 3,
-  },
-  {
-    label: 'BonNext',
-    title: 'One Click to Play',
-    desc: 'Auto-detect Java, best version, optimal settings. Zero config needed.',
-    theme: 4,
-  },
-  {
-    label: 'Technology',
-    title: 'VulkanMod for Minecraft',
-    desc: 'Native Vulkan rendering. Smoother frametimes on modern GPUs.',
-    theme: 5,
-  },
-  {
-    label: 'Updates',
-    title: 'Fabric 1.0 Milestone',
-    desc: 'Stable API, better mod compat, 30% faster loader.',
-    theme: 6,
-  },
-];
-
-const NEWS_ITEMS = [
-  'Minecraft Live 2026 . New biome & mob reveal',
-  'Sodium 0.7 released . Up to 40% FPS improvement',
-  'Fabric 1.0 milestone . Stable API for modders',
-  'TerraFirmaCraft returns . Hardcore survival revival',
-  'Complementary Shaders v5 . Ray tracing for all GPUs',
-  'Create Mod 6.0 . Mechanical marvels expanded',
-];
 
 function usePollLaunchState(interval = 2000) {
   const [runningGames, setRunningGames] = useState<RunningGameInfo[]>([]);
@@ -371,9 +323,7 @@ export default function HomePage() {
   const [jreDownload, setJreDownload] = useState<JreDownloadProgress | null>(null);
   const [javaVersion, setJavaVersion] = useState<number | null>(null);
   const [error, setError] = useState('');
-  const [newsIndex, setNewsIndex] = useState(0);
-  const [bannerIndex, setBannerIndex] = useState(0);
-  const [newsEntries, setNewsEntries] = useState<MinecraftNewsEntry[]>([]);
+  const [news, setNews] = useState<{ state: 'idle' | 'loading' } | { state: 'ready'; entries: MinecraftNewsEntry[] } | { state: 'error'; message: string }>({ state: 'idle' });
   const [selectedNews, setSelectedNews] = useState<MinecraftNewsEntry | null>(null);
   const [readyStates, setReadyStates] = useState<Record<string, boolean | null>>({});
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
@@ -497,16 +447,15 @@ export default function HomePage() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Fetch Minecraft news — 延迟 2.5 秒，新闻非首屏关键内容
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      api
-        .getMinecraftNews()
-        .then(setNewsEntries)
-        .catch(() => {});
-    }, 2500);
-    return () => clearTimeout(timer);
-  }, []);
+  const loadNews = async () => {
+    if (news.state === 'loading') return;
+    setNews({ state: 'loading' });
+    try {
+      setNews({ state: 'ready', entries: await api.getMinecraftNews() });
+    } catch (error) {
+      setNews({ state: 'error', message: formatError(error) });
+    }
+  };
 
   // 获取当前账号的玩家皮肤 URL（极简模式左侧展示）
   useEffect(() => {
@@ -561,20 +510,6 @@ export default function HomePage() {
       clearTimeout(timer);
     };
   }, [homeMode, auth?.uuid]);
-
-  // Rotate news items
-  useEffect(() => {
-    const count = newsEntries.length > 0 ? newsEntries.length : NEWS_ITEMS.length;
-    const timer = setInterval(() => setNewsIndex((i) => (i + 1) % count), 5000);
-    return () => clearInterval(timer);
-  }, [newsEntries.length]);
-
-  // Rotate banner carousel
-  useEffect(() => {
-    const count = newsEntries.length > 0 ? newsEntries.length : BANNER_SLIDES.length;
-    const timer = setInterval(() => setBannerIndex((i) => (i + 1) % count), 6000);
-    return () => clearInterval(timer);
-  }, [newsEntries.length]);
 
   const handleLaunch = useCallback(
     async (instance: GameInstance) => {
@@ -879,98 +814,6 @@ export default function HomePage() {
             </div>
           )}
 
-          {/* Banner carousel */}
-          <div className={styles.bannerCarousel}>
-            <div className={styles.bannerTrack} style={{ transform: `translateX(-${bannerIndex * 100}%)` }}>
-              {newsEntries.length > 0
-                ? newsEntries.map((news, i) => (
-                    <div
-                      key={news.id || i}
-                      className={`${styles.bannerSlide} ${styles[`bannerSlide--${(i % 6) + 1}`]}`}
-                      onClick={() => setSelectedNews(news)}
-                      role="button"
-                      tabIndex={0}
-                      style={{ cursor: 'pointer' }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedNews(news);
-                        }
-                      }}
-                    >
-                      <div className={styles.bannerAccent} />
-                      <div className={styles.bannerContent}>
-                        <div className={styles.bannerLabel}>{news.category || t('home.banner.defaultCategory')}</div>
-                        <div className={styles.bannerTitle}>{news.title}</div>
-                        <div className={styles.bannerDesc}>{news.text}</div>
-                      </div>
-                      {news.image_url ? (
-                        <div className={styles.bannerSlide__rightCover}>
-                          <img
-                            src={news.image_url}
-                            alt={news.title}
-                            className={styles.bannerSlide__coverImg}
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display = 'none';
-                            }}
-                          />
-                        </div>
-                      ) : (
-                        <div className={styles.bannerSlide__rightCover}>
-                          <div className={styles.bannerSlide__coverPlaceholder}>
-                            <span className={styles.bannerSlide__coverIcon}>&#9670;</span>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))
-                : BANNER_SLIDES.map((slide, i) => (
-                    <div key={i} className={`${styles.bannerSlide} ${styles[`bannerSlide--${slide.theme}`]}`}>
-                      <div className={styles.bannerAccent} />
-                      <div className={styles.bannerContent}>
-                        <div className={styles.bannerLabel}>{slide.label}</div>
-                        <div className={styles.bannerTitle}>{slide.title}</div>
-                        <div className={styles.bannerDesc}>{slide.desc}</div>
-                      </div>
-                      <div className={styles.bannerSlide__rightCover}>
-                        <div className={styles.bannerSlide__coverPlaceholder}>
-                          <span className={styles.bannerSlide__coverIcon}>&#9670;</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-            </div>
-            <div className={styles.bannerDots}>
-              {(newsEntries.length > 0 ? newsEntries : BANNER_SLIDES).map((_, i) => (
-                <button
-                  key={i}
-                  className={`${styles.bannerDot} ${i === bannerIndex ? styles['bannerDot--active'] : ''}`}
-                  onClick={() => setBannerIndex(i)}
-                />
-              ))}
-            </div>
-            <button
-              className={`${styles.bannerArrow} ${styles['bannerArrow--left']}`}
-              onClick={() =>
-                setBannerIndex(
-                  (i) =>
-                    (i - 1 + (newsEntries.length > 0 ? newsEntries.length : BANNER_SLIDES.length)) %
-                    (newsEntries.length > 0 ? newsEntries.length : BANNER_SLIDES.length),
-                )
-              }
-            >
-              <Icon name="chevronLeft" size={14} />
-            </button>
-            <button
-              className={`${styles.bannerArrow} ${styles['bannerArrow--right']}`}
-              onClick={() =>
-                setBannerIndex((i) => (i + 1) % (newsEntries.length > 0 ? newsEntries.length : BANNER_SLIDES.length))
-              }
-            >
-              <Icon name="play" size={14} />
-            </button>
-          </div>
-
           {/* Download overlay */}
           {downloadProgress && !downloadProgress.finished && (
             <div className={styles.downloadOverlay}>
@@ -1147,28 +990,6 @@ export default function HomePage() {
                   ))
                 )}
 
-                {/* News panel */}
-                <div className={styles.newsPanel}>
-                  <div className={styles.newsPanel__label}>{t('home.news')}</div>
-                  <div className={styles.newsItem} key={newsIndex}>
-                    <span className={styles.newsItem__bullet}>
-                      <Icon name="bulletRight" size={10} />
-                    </span>
-                    {newsEntries.length > 0 ? newsEntries[newsIndex]?.title : NEWS_ITEMS[newsIndex]}
-                  </div>
-                  <div className={styles.newsPanel__dots}>
-                    {(newsEntries.length > 0 ? newsEntries : NEWS_ITEMS).map((_, i) => (
-                      <div
-                        key={i}
-                        className={`${styles.newsPanel__dot} ${i === newsIndex ? styles['newsPanel__dot--active'] : ''}`}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <Ticker messages={NEWS_ITEMS} />
-                </div>
               </div>
 
               {/* Right: PLAY area + quick actions */}
@@ -1240,6 +1061,31 @@ export default function HomePage() {
               </div>
             </div>
           )}
+
+          <details className={styles.newsFeed} onToggle={(event) => {
+            if (event.currentTarget.open && news.state === 'idle') void loadNews();
+          }}>
+            <summary>{t('home.news')}</summary>
+            {news.state === 'loading' && <p role="status">{t('common.loading')}</p>}
+            {news.state === 'error' && (
+              <div role="alert">
+                <p>{news.message}</p>
+                <Button variant="secondary" size="sm" onClick={loadNews}>{t('common.retry')}</Button>
+              </div>
+            )}
+            {news.state === 'ready' && (news.entries.length ? (
+              <ul>
+                {news.entries.map((entry) => (
+                  <li key={entry.id}>
+                    <button type="button" onClick={() => setSelectedNews(entry)}>
+                      <span>{entry.title}</span>
+                      {entry.date && <span>{entry.date}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p>{t('home.news.empty')}</p>)}
+          </details>
 
           <GameConsole visible={showConsole} />
 

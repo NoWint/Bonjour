@@ -91,7 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       />
       <div className={`${styles.sidebar__logo} float-subtle`}>
         <div className={`${styles.sidebar__logoIcon} neon-flicker`} />
-        <span className={styles.sidebar__logoText}>BONNEXT</span>
+        <span className={styles.sidebar__logoText}>BONJOUR</span>
       </div>
 
       <button
