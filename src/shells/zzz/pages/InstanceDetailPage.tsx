@@ -22,7 +22,7 @@ import {
   type PreLaunchReport,
   type HealthCheckReport,
 } from '../../../shared/api';
-import { useAuth } from '../../../shared/stores/authStore';
+import { useLaunch } from '../../../shared/stores/launchStore';
 import { useInstances } from '../../../shared/stores/instanceStore';
 import { useToast } from '../../../shared/stores/toastStore';
 import { useI18n } from '../../../shared/i18n';
@@ -33,7 +33,7 @@ import { getLoaderIcon, getLoaderLabel } from '../../../shared/utils/loader';
 import GameConsole from '../components/ui/GameConsole';
 import LogViewer from '../components/ui/LogViewer';
 import { relativeTime } from '../../../shared/utils/time';
-import { formatError, handleAuthExpired } from '../../../shared/utils/errorMapping';
+import { formatError } from '../../../shared/utils/errorMapping';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { showContextMenu, type ContextMenuItem } from '../components/ContextMenu';
@@ -65,13 +65,12 @@ function buildDetailTabs(t: (key: string) => string, modCount: number) {
 }
 
 export default function InstanceDetailPage() {
-  const { state: authState } = useAuth();
+  const { launch, pending } = useLaunch();
   const { state, deleteInstance, reloadInstances } = useInstances();
   const { addToast } = useToast();
   const { t } = useI18n();
   const { id: routeId = '' } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const auth = authState.currentUser;
   const [instance, setInstance] = useState<GameInstance | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
@@ -719,6 +718,14 @@ export default function InstanceDetailPage() {
     }
   };
 
+  const doLaunch = useCallback(async () => {
+    if (!instance) return;
+    setError('');
+    setShowPreLaunchModal(false);
+    const error = await launch(instance);
+    if (error) setError(error);
+  }, [instance, launch]);
+
   const handleLaunch = useCallback(async () => {
     if (!instance) return;
     setError('');
@@ -736,79 +743,16 @@ export default function InstanceDetailPage() {
         setShowPreLaunchModal(true);
         return;
       }
-    } catch {
-      /* empty */
+    } catch (failure) {
+      const message = formatError(failure);
+      setError(message);
+      addToast({ type: 'error', title: t('instances.launchFailed'), message });
+      return;
     } finally {
       setCheckingPreLaunch(false);
     }
     await doLaunch();
-  }, [instance, auth, addToast, t]);
-
-  const doLaunch = useCallback(async () => {
-    if (!instance) return;
-    setError('');
-    setShowPreLaunchModal(false);
-    try {
-      await api.launchGame(
-        instance.version_id,
-        instance.version_url,
-        auth?.username || 'Player',
-        auth?.uuid || '',
-        auth?.access_token || '',
-        instance.max_memory,
-        instance.min_memory,
-        instance.java_path || undefined,
-        instance.jvm_args || undefined,
-        instance.id,
-      );
-      addToast({
-        type: 'success',
-        title: t('instances.launching'),
-        message: t('instances.isStarting', { name: instance.name }),
-      });
-    } catch (e: unknown) {
-      // AUTH_EXPIRED 兜底：刷新 token 后重试一次（与 HomePage 一致）
-      const refreshed = await handleAuthExpired(e);
-      if (refreshed) {
-        try {
-          await api.launchGame(
-            instance.version_id,
-            instance.version_url,
-            auth?.username || 'Player',
-            auth?.uuid || '',
-            auth?.access_token || '',
-            instance.max_memory,
-            instance.min_memory,
-            instance.java_path || undefined,
-            instance.jvm_args || undefined,
-            instance.id,
-          );
-          addToast({
-            type: 'success',
-            title: t('instances.launching'),
-            message: t('instances.isStarting', { name: instance.name }),
-          });
-          return;
-        } catch (e2: unknown) {
-          setError(formatError(e2) || t('instances.launchFailed'));
-          addToast({
-            type: 'error',
-            title: t('instances.launchFailed'),
-            message: formatError(e2) || t('instances.launchFailed'),
-          });
-          setTimeout(() => setError(''), 8000);
-          return;
-        }
-      }
-      setError(formatError(e) || t('instances.launchFailed'));
-      addToast({
-        type: 'error',
-        title: t('instances.launchFailed'),
-        message: formatError(e) || t('instances.launchFailed'),
-      });
-      setTimeout(() => setError(''), 8000);
-    }
-  }, [instance, auth, addToast, t]);
+  }, [instance, doLaunch, addToast, t]);
 
   const handlePickIcon = async () => {
     try {
@@ -1034,7 +978,7 @@ export default function InstanceDetailPage() {
             </Tooltip>
           )}
           <Tooltip content={t('common.launch')}>
-            <Button variant="primary" size="md" onClick={handleLaunch} disabled={checkingPreLaunch}>
+            <Button variant="primary" size="md" onClick={handleLaunch} disabled={checkingPreLaunch || pending.has(instanceId)}>
               <Icon name="play" size={14} /> {t('instanceDetail.launch')}
             </Button>
           </Tooltip>

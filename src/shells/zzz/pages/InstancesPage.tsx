@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type GameInstance, type ServerStatus, type PlaytimeStats, type RepairResult } from '../../../shared/api';
 import { useAuth } from '../../../shared/stores/authStore';
+import { useLaunch } from '../../../shared/stores/launchStore';
 import { useInstances } from '../../../shared/stores/instanceStore';
 import { useToast } from '../../../shared/stores/toastStore';
 import { useI18n } from '../../../shared/i18n';
@@ -23,6 +24,7 @@ type SortKey = 'recent' | 'name' | 'playtime' | 'version';
 export default function InstancesPage() {
   const navigate = useNavigate();
   const { state: authState } = useAuth();
+  const { launch, pending } = useLaunch();
   const { state, deleteInstance, reloadInstances } = useInstances();
   const { t } = useI18n();
   const { addToast } = useToast();
@@ -221,30 +223,10 @@ export default function InstancesPage() {
   const handleLaunch = useCallback(
     async (inst: GameInstance) => {
       setError('');
-      try {
-        await api.launchGame(
-          inst.version_id,
-          inst.version_url,
-          auth?.username || 'Player',
-          auth?.uuid || '',
-          auth?.access_token || '',
-          inst.max_memory,
-          inst.min_memory,
-          inst.java_path || undefined,
-          inst.jvm_args || undefined,
-          inst.id,
-        );
-        addToast({
-          type: 'success',
-          title: t('instances.launching'),
-          message: t('instances.isStarting', { name: inst.name }),
-        });
-      } catch (e: unknown) {
-        setError(formatError(e) || t('instances.launchFailed'));
-        addToast({ type: 'error', title: t('instances.launchFailed'), message: formatError(e) || '' });
-      }
+      const error = await launch(inst);
+      if (error) setError(error);
     },
-    [auth, addToast, t],
+    [launch],
   );
 
   const handleRepair = useCallback(
@@ -446,7 +428,6 @@ export default function InstancesPage() {
           {heroInstance && (
             <div
               className={`${styles.hero} hero-reveal hero-glow-breathe`}
-              onClick={() => handleLaunch(heroInstance)}
               onContextMenu={(e) => handleContextMenu(e, heroInstance)}
             >
               <div className={`${styles.hero__bg} ${styles[`hero__bg--${loaderClass}`]}`} />
@@ -508,7 +489,9 @@ export default function InstancesPage() {
                 <div className={styles.hero__actions}>
                   <button
                     className={`${styles.hero__playBtn} play-pulse`}
-                    title={t('instances.play')}
+                    aria-label={t(pending.has(heroInstance.id) ? 'instances.launching' : 'instances.play')}
+                    title={t(pending.has(heroInstance.id) ? 'instances.launching' : 'instances.play')}
+                    disabled={pending.has(heroInstance.id)}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleLaunch(heroInstance);
@@ -672,13 +655,14 @@ export default function InstancesPage() {
                       ) : (
                         <button
                           className={`${styles.instanceRow__actionBtn} ${styles['instanceRow__actionBtn--play']}`}
+                          disabled={pending.has(inst.id)}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleLaunch(inst);
                           }}
                         >
                           <>
-                            <Icon name="play" size={14} /> {t('instances.play')}
+                            <Icon name="play" size={14} /> {t(pending.has(inst.id) ? 'instances.launching' : 'instances.play')}
                           </>
                         </button>
                       )}
@@ -961,6 +945,7 @@ export default function InstancesPage() {
           <div ref={menuRef} className={styles.contextMenu} style={{ left: contextMenu.x, top: contextMenu.y }}>
             <button
               className={styles.contextMenu__item}
+              disabled={pending.has(contextMenu.inst.id)}
               onClick={() => {
                 handleLaunch(contextMenu.inst);
                 setContextMenu(null);

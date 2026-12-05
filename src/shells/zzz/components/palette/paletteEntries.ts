@@ -7,14 +7,17 @@ export interface NavigationItem {
   shortcut?: string;
 }
 
-export interface PaletteEntry {
+interface PaletteRow {
   id: string;
   label: string;
   detail: string;
-  kind: 'instance' | 'navigation' | 'setting' | 'marketplace';
-  path: string;
   terms?: string;
 }
+
+export type PaletteEntry = PaletteRow & (
+  { kind: 'instance' | 'navigation' | 'setting' | 'marketplace'; path: string } |
+  { kind: 'launch'; instance: GameInstance }
+);
 
 const SETTINGS = [
   ['sec-account', 'account', 'login microsoft offline'],
@@ -32,18 +35,27 @@ export function createPaletteEntries(
   instances: GameInstance[],
   t: Translate,
 ): PaletteEntry[] {
-  const instanceEntries: PaletteEntry[] = [...instances]
-    .sort((a, b) => (b.last_played ?? '').localeCompare(a.last_played ?? '') || a.name.localeCompare(b.name))
+  const orderedInstances = [...instances]
+    .sort((a, b) => (b.last_played ?? '').localeCompare(a.last_played ?? '') || a.name.localeCompare(b.name));
+  const instanceEntries = orderedInstances
     .map((instance) => ({
       id: `instance:${instance.id}`,
       label: instance.name,
       detail: [instance.version_id, instance.loader_type].filter(Boolean).join(' / '),
       terms: instance.tags?.join(' '),
-      kind: 'instance',
+      kind: 'instance' as const,
       path: `/instances/${encodeURIComponent(instance.id)}`,
     }));
   return [
     ...instanceEntries,
+    ...instanceEntries.map((entry, index): PaletteEntry => ({
+      id: `launch:${entry.id}`,
+      label: t('launcherPalette.play', { name: entry.label }),
+      detail: entry.detail,
+      terms: entry.terms,
+      kind: 'launch',
+      instance: orderedInstances[index],
+    })),
     ...navigation.map((item): PaletteEntry => ({
       id: `nav:${item.id}`,
       label: item.label,
@@ -82,16 +94,21 @@ function matchScore(text: string, token: string): number {
   return 5;
 }
 
-export function searchPalette(entries: PaletteEntry[], query: string): PaletteEntry[] {
+export function searchPalette(entries: PaletteEntry[], query: string, playVerb: string): PaletteEntry[] {
   const normalized = normalize(query.trim());
   if (!normalized) {
     const recent = entries.filter((entry) => entry.kind === 'instance').slice(0, 5);
-    const navigation = entries.filter((entry) => entry.kind !== 'instance');
-    return [...recent, ...navigation].slice(0, 12);
+    const playRecent = entries.find((entry) => entry.kind === 'launch' && entry.instance.last_played);
+    const navigation = entries.filter((entry) => entry.kind !== 'instance' && entry.kind !== 'launch');
+    return [...recent, ...(playRecent ? [playRecent] : []), ...navigation].slice(0, 12);
   }
 
-  const tokens = normalized.split(/\s+/);
+  const verb = normalize(playVerb);
+  const isPlay = normalized === verb || normalized.startsWith(`${verb} `) ||
+    (verb === '\u542f\u52a8' && normalized.startsWith(verb));
+  const tokens = (isPlay ? normalized.slice(verb.length).trim() : normalized).split(/\s+/).filter(Boolean);
   return entries.flatMap((entry) => {
+    if (isPlay !== (entry.kind === 'launch')) return [];
     const label = normalize(entry.label);
     const metadata = normalize(`${entry.detail} ${entry.terms ?? ''}`);
     const scores = tokens.map((token) => Math.max(matchScore(label, token), matchScore(metadata, token) / 2));

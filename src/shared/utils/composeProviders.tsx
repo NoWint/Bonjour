@@ -7,6 +7,7 @@ import { ConfigProvider } from '../stores/configStore';
 import { InstanceProvider } from '../stores/instanceStore';
 import { ToastProvider } from '../stores/toastStore';
 import { DownloadProvider } from '../stores/downloadStore';
+import { LaunchProvider } from '../stores/launchStore';
 import { AIAssistantProvider } from '../stores/aiAssistantStore';
 import { PluginProvider } from '../../plugins/core/PluginProvider';
 
@@ -32,6 +33,7 @@ const providers = [
   InstanceProvider,
   // Toast — notification queue
   ToastProvider,
+  LaunchProvider,
   // Download — download task queue
   DownloadProvider,
   // AI Assistant — AI panel state

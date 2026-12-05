@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { formatError, handleAuthExpired } from '../../../shared/utils/errorMapping';
+import { formatError } from '../../../shared/utils/errorMapping';
 import {
   api,
   type DownloadProgressEvent,
@@ -16,7 +16,7 @@ import { useInstances } from '../../../shared/stores/instanceStore';
 import { useToast } from '../../../shared/stores/toastStore';
 import { useI18n } from '../../../shared/i18n';
 import { useGreeting } from '../../../shared/hooks/useGreeting';
-import { usePluginManager } from '../../../app/hooks/usePluginManager';
+import { useLaunch } from '../../../shared/stores/launchStore';
 import { Heading, SubLabel, AccentCorner, Ticker } from '../components/layout';
 import { StatusDot, Badge, ProgressBar, Tooltip, Modal } from '../components/ui';
 import { Button } from '../components/ui';
@@ -350,7 +350,7 @@ export default function HomePage() {
   const { addToast } = useToast();
   const { t } = useI18n();
   const greeting = useGreeting(t);
-  const pluginManager = usePluginManager();
+  const { launch, pending } = useLaunch();
   const auth = authState.currentUser;
   const instances = instState.instances;
   const recentInstances = useMemo(
@@ -384,8 +384,6 @@ export default function HomePage() {
   const [skinUrl, setSkinUrl] = useState<string | null>(null);
   const [skinModel, setSkinModel] = useState<'default' | 'slim' | 'auto-detect'>('auto-detect');
   const [stoppingId, setStoppingId] = useState<string | null>(null);
-  const launchRequests = useRef(new Set<string>());
-  const [requestedLaunches, setRequestedLaunches] = useState<string[]>([]);
   const activeInstance =
     recentInstances.find((i) => i.id === selectedInstanceId) ||
     (recentInstances.length > 0 ? recentInstances[0] : null);
@@ -415,7 +413,7 @@ export default function HomePage() {
           g.state !== 'idle',
       )
     : false;
-  const isBusy = activeInstanceRunning || (!!activeInstance && requestedLaunches.includes(activeInstance.id));
+  const isBusy = activeInstanceRunning || (!!activeInstance && pending.has(activeInstance.id));
   const anyGameRunning = runningGames.some(
     (g) =>
       g.state === 'running' ||
@@ -580,91 +578,11 @@ export default function HomePage() {
 
   const handleLaunch = useCallback(
     async (instance: GameInstance) => {
-      if (launchRequests.current.has(instance.id)) return;
-      launchRequests.current.add(instance.id);
-      setRequestedLaunches((current) => [...current, instance.id]);
       setError('');
-
-      // beforeInstanceLaunch 钩子（可拦截）
-      const beforeResult = await pluginManager.emitLifecycleHook('beforeInstanceLaunch', {
-        instanceId: instance.id,
-        instanceName: instance.name,
-        versionId: instance.version_id,
-      });
-      if (!beforeResult.allow) {
-        launchRequests.current.delete(instance.id);
-        setRequestedLaunches((current) => current.filter((id) => id !== instance.id));
-        const msg = beforeResult.reason ?? 'Launch blocked by plugin';
-        setError(msg);
-        addToast({ type: 'warning', title: 'Launch blocked', message: msg });
-        return;
-      }
-
-      let launchSuccess = false;
-      let launchError: string | undefined;
-      try {
-        await api.launchGame(
-          instance.version_id,
-          instance.version_url,
-          auth?.username || 'Player',
-          auth?.uuid || '',
-          auth?.access_token || '',
-          instance.max_memory,
-          instance.min_memory,
-          instance.java_path || undefined,
-          instance.jvm_args || undefined,
-          instance.id,
-        );
-        launchSuccess = true;
-        addToast({ type: 'success', title: t('home.gameLaunched'), message: `${instance.name} is starting...` });
-      } catch (e: unknown) {
-        // 后端 ensure_fresh_token 通常透明刷新 token，但并发场景或网络分区下
-        // 仍可能返回 AUTH_EXPIRED。此处做一次兜底：刷新成功后重试一次启动。
-        const refreshed = await handleAuthExpired(e);
-        if (refreshed) {
-          try {
-            await api.launchGame(
-              instance.version_id,
-              instance.version_url,
-              auth?.username || 'Player',
-              auth?.uuid || '',
-              auth?.access_token || '',
-              instance.max_memory,
-              instance.min_memory,
-              instance.java_path || undefined,
-              instance.jvm_args || undefined,
-              instance.id,
-            );
-            launchSuccess = true;
-            addToast({ type: 'success', title: t('home.gameLaunched'), message: `${instance.name} is starting...` });
-          } catch (e2: unknown) {
-            const msg = formatError(e2) || 'Launch failed';
-            launchError = msg;
-            setError(msg);
-            addToast({ type: 'error', title: 'Launch failed', message: msg });
-            setTimeout(() => setError(''), 8000);
-          }
-        } else {
-          const msg = formatError(e) || 'Launch failed';
-          launchError = msg;
-          setError(msg);
-          addToast({ type: 'error', title: 'Launch failed', message: msg });
-          setTimeout(() => setError(''), 8000);
-        }
-      } finally {
-        launchRequests.current.delete(instance.id);
-        setRequestedLaunches((current) => current.filter((id) => id !== instance.id));
-        // afterInstanceLaunch 钩子（fire-and-forget）
-        await pluginManager.emitLifecycleHook('afterInstanceLaunch', {
-          instanceId: instance.id,
-          instanceName: instance.name,
-          versionId: instance.version_id,
-          success: launchSuccess,
-          error: launchError,
-        });
-      }
+      const error = await launch(instance);
+      if (error) setError(error);
     },
-    [auth, addToast, pluginManager],
+    [launch],
   );
 
   const handleQuickStart = useCallback(async () => {

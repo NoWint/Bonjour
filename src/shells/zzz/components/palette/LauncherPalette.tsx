@@ -1,12 +1,13 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowDownRight, ArrowUp, Box, Compass, Search, Settings2, ShoppingBag, X } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, ArrowUp, Box, Compass, Play, Search, Settings2, ShoppingBag, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../../../../shared/i18n';
 import type { GameInstance } from '../../../../shared/api';
+import { useLaunch } from '../../../../shared/stores/launchStore';
 import { createPaletteEntries, searchPalette, type NavigationItem, type PaletteEntry } from './paletteEntries';
 import styles from './LauncherPalette.module.css';
 
-const resultIcons = { instance: Box, navigation: Compass, setting: Settings2, marketplace: ShoppingBag };
+const resultIcons = { instance: Box, launch: Play, navigation: Compass, setting: Settings2, marketplace: ShoppingBag };
 
 interface LauncherPaletteProps {
   navigation: NavigationItem[];
@@ -17,6 +18,7 @@ interface LauncherPaletteProps {
 export default function LauncherPalette({ navigation, instances, onClose }: LauncherPaletteProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const { launch, pending } = useLaunch();
   const listId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -26,7 +28,7 @@ export default function LauncherPalette({ navigation, instances, onClose }: Laun
   const trimmedQuery = query.trim();
   const entries = useMemo(() => createPaletteEntries(navigation, instances, t), [navigation, instances, t]);
   const results = useMemo(() => {
-    const matches = searchPalette(entries, trimmedQuery);
+    const matches = searchPalette(entries, trimmedQuery, t('launcherPalette.playVerb'));
     if (trimmedQuery) {
       matches.push({
         id: 'search-marketplace',
@@ -56,6 +58,12 @@ export default function LauncherPalette({ navigation, instances, onClose }: Laun
   }, [activeIndex, trimmedQuery]);
 
   function activate(result: PaletteEntry) {
+    if (result.kind === 'launch') {
+      if (pending.has(result.instance.id)) return;
+      onClose();
+      void launch(result.instance);
+      return;
+    }
     onClose();
     navigate(result.path);
   }
@@ -107,6 +115,7 @@ export default function LauncherPalette({ navigation, instances, onClose }: Laun
           {results.map((result, index) => {
             const Icon = resultIcons[result.kind];
             const active = index === activeIndex;
+            const busy = result.kind === 'launch' && pending.has(result.instance.id);
             return (
               <li
                 key={result.id}
@@ -115,6 +124,7 @@ export default function LauncherPalette({ navigation, instances, onClose }: Laun
                 className={styles.result}
                 role="option"
                 aria-selected={active}
+                aria-disabled={busy || undefined}
                 onPointerMove={() => setSelected(index)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => activate(result)}
@@ -124,7 +134,7 @@ export default function LauncherPalette({ navigation, instances, onClose }: Laun
                   <span className={styles.label}>{result.label}</span>
                   {result.detail && <span className={styles.detail}>{result.detail}</span>}
                 </span>
-                <span className={styles.kind}>{t(`launcherPalette.kind.${result.kind}`)}</span>
+                <span className={styles.kind}>{t(busy ? 'instances.launching' : `launcherPalette.kind.${result.kind}`)}</span>
                 <ArrowDownRight size={14} className={styles.arrow} aria-hidden="true" />
               </li>
             );
