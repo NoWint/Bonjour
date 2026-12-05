@@ -1150,6 +1150,7 @@ const enUS: Record<string, string> = {
   'home.quickStart.title': 'Quick start',
   'home.quickStart.launching': 'Launching latest Minecraft...',
   'home.quickStart.failed': 'Quick start failed',
+  'home.quickStart.preparing': 'Preparing Minecraft…',
   'home.quickStart.downloading': 'DOWNLOADING...',
   'home.banner.defaultCategory': 'Minecraft',
   'home.jreDownload.title': 'DOWNLOADING JAVA RUNTIME',

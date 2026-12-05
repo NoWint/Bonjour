@@ -1122,6 +1122,7 @@ const zhCN: Record<string, string> = {
   'home.quickStart.title': '快速启动',
   'home.quickStart.launching': '正在启动最新版 Minecraft...',
   'home.quickStart.failed': '快速启动失败',
+  'home.quickStart.preparing': '正在准备 Minecraft…',
   'home.quickStart.downloading': '下载中...',
   'home.banner.defaultCategory': 'Minecraft',
   'home.jreDownload.title': '下载 Java 运行时',

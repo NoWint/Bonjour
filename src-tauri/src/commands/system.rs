@@ -128,17 +128,19 @@ pub async fn quick_start(
         .find(|v| v.version_type == "release")
         .ok_or_else(|| LauncherError::VersionNotFound("No release found".into()))?;
 
-    let username = "Player";
-    let auth = crate::auth::offline::offline_login(username)?;
+    let (account, mem) = tokio::task::spawn_blocking(|| -> Result<_, LauncherError> {
+        let store = crate::auth::token_store::AccountStore::load()?;
+        let account = store.get_active().cloned()
+            .ok_or_else(|| LauncherError::AuthFailed("No active account".into()))?;
+        Ok((account, auto_tune_memory()))
+    }).await??;
 
-    let mem = auto_tune_memory();
     tracing::info!("Quick start: {} ({}MB RAM)", latest_release.id, mem);
 
-    crate::commands::launch::download_version(app.clone(), latest_release.id.clone(), latest_release.url.clone(), control.clone()).await?;
     crate::commands::launch::launch_game(
         app, state, control, crash_watchers,
         latest_release.id.clone(), latest_release.url.clone(),
-        auth.username, auth.uuid, auth.access_token,
+        account.username, account.uuid, account.access_token,
         Some(mem), Some(256), None, None, None,
     ).await
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatError } from '../../../shared/utils/errorMapping';
 import {
@@ -323,6 +323,8 @@ export default function HomePage() {
   const [jreDownload, setJreDownload] = useState<JreDownloadProgress | null>(null);
   const [javaVersion, setJavaVersion] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const quickStartRequest = useRef(false);
+  const [quickStarting, setQuickStarting] = useState(false);
   const [news, setNews] = useState<{ state: 'idle' | 'loading' } | { state: 'ready'; entries: MinecraftNewsEntry[] } | { state: 'error'; message: string }>({ state: 'idle' });
   const [selectedNews, setSelectedNews] = useState<MinecraftNewsEntry | null>(null);
   const [readyStates, setReadyStates] = useState<Record<string, boolean | null>>({});
@@ -521,16 +523,22 @@ export default function HomePage() {
   );
 
   const handleQuickStart = useCallback(async () => {
+    if (quickStartRequest.current) return;
+    quickStartRequest.current = true;
+    setQuickStarting(true);
     setError('');
     try {
       await api.quickStart();
-      addToast({ type: 'success', title: t('home.quickStart.title'), message: t('home.quickStart.launching') });
+      addToast({ type: 'success', title: t('instances.gameStarted') });
     } catch (e: unknown) {
       const msg = formatError(e) || t('home.quickStart.failed');
       setError(msg);
       addToast({ type: 'error', title: t('home.quickStart.failed'), message: msg });
+    } finally {
+      quickStartRequest.current = false;
+      setQuickStarting(false);
     }
-  }, [addToast]);
+  }, [addToast, t]);
 
   // 背景图上传：仪表盘与极简模式共用
   const handleBackgroundUpload = useCallback(
@@ -776,8 +784,8 @@ export default function HomePage() {
                 {t('home.welcomeNewDesc')}
               </div>
               <div className={styles.bgPopover__actions}>
-                <Button variant="primary" size="md" onClick={handleQuickStart} disabled={isBusy}>
-                  <Icon name="bolt" size={14} /> {t('home.quickStart')}
+                <Button variant="primary" size="md" onClick={handleQuickStart} disabled={isBusy || quickStarting}>
+                  <Icon name="bolt" size={14} /> {t(quickStarting ? 'home.quickStart.preparing' : 'home.quickStart')}
                 </Button>
                 <Button variant="secondary" size="md" onClick={() => navigate('/instances/new')}>
                   + {t('home.newInstance')}
@@ -796,9 +804,9 @@ export default function HomePage() {
                 <h2 className={styles.emptyHero__title}>{t('home.welcomeNew')}</h2>
                 <p className={styles.emptyHero__desc}>{t('home.welcomeNewDesc')}</p>
                 <div className={styles.emptyHero__actions}>
-                  <Button variant="primary" size="lg" onClick={handleQuickStart} disabled={isBusy}>
-                    {isBusy ? (
-                      t('home.quickStart.downloading')
+                  <Button variant="primary" size="lg" onClick={handleQuickStart} disabled={isBusy || quickStarting}>
+                    {quickStarting ? (
+                      t('home.quickStart.preparing')
                     ) : (
                       <>
                         <Icon name="bolt" size={14} /> {t('home.quickStart')}
