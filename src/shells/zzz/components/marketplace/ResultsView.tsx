@@ -1,9 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatError } from '../../../../shared/utils/errorMapping';
-import { api, type ModResult } from '../../../../shared/api';
+import type { ModResult } from '../../../../shared/api';
 import { useInstances } from '../../../../shared/stores/instanceStore';
-import { useToast } from '../../../../shared/stores/toastStore';
 import { useI18n } from '../../../../shared/i18n';
 import { Button, Pagination, ContentCard, contentFromModResult } from '../ui';
 import { Icon } from '../ui/Icon';
@@ -21,6 +20,8 @@ interface ResultsViewProps {
   loader: string;
   sortBy: string;
   viewMode: ViewMode;
+  page: number;
+  onPage: (page: number) => void;
   onNavigate: (slug: string) => void;
 }
 
@@ -50,191 +51,64 @@ export default function ResultsView({
   loader,
   sortBy,
   viewMode,
+  page,
+  onPage,
   onNavigate,
 }: ResultsViewProps) {
   const navigate = useNavigate();
   const { state: instState } = useInstances();
-  const { addToast } = useToast();
   const { t } = useI18n();
 
   const [mods, setMods] = useState<ModResult[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState('');
-  const [installing, setInstalling] = useState<string | null>(null);
   const [totalHits, setTotalHits] = useState(0);
-  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const effectiveQuery = searchQuery.trim() || selectedTags.join(' ');
+  const isSearch = !!(effectiveQuery || loader || gameVersion || sortBy !== 'relevance');
 
-  const offsetRef = useRef(0);
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const loadingRef = useRef(false);
-
-  const instances = instState.instances;
-  const activeInstance = instances.length > 0 ? instances[0] : null;
-
-  const fetchPage = useCallback(
-    async (offset: number): Promise<[ModResult[], number]> => {
-      const effectiveQuery = searchQuery || selectedTags.join(' ');
-      if (effectiveQuery.trim()) {
-        return searchContent(source, {
-          query: effectiveQuery,
-          contentType,
-          gameVersion: gameVersion || undefined,
-          loader: loader || undefined,
-          tags: selectedTags,
-          sortBy,
-          offset,
-        });
-      }
-      const results = await getBrowseContent(source, contentType, gameVersion || undefined);
-      return [results, results.length];
-    },
-    [contentType, source, searchQuery, selectedTags, gameVersion, loader, sortBy],
-  );
-
-  const loadMods = useCallback(
-    async (reset: boolean) => {
-      if (loadingRef.current) return;
-      loadingRef.current = true;
-
-      if (reset) {
-        setLoading(true);
-        offsetRef.current = 0;
-        setHasMore(true);
-        setPage(1);
-      } else {
-        setLoadingMore(true);
-      }
-
-      setError('');
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError('');
+    const timer = window.setTimeout(async () => {
       try {
-        const offset = reset ? 0 : offsetRef.current;
-        const [results, total] = await fetchPage(offset);
-
-        setTotalHits(total);
-
-        if (reset) {
-          setMods(results);
+        if (isSearch) {
+          const [results, total] = await searchContent(source, {
+            query: effectiveQuery,
+            contentType,
+            gameVersion,
+            loader,
+            tags: selectedTags,
+            sortBy,
+            offset: (page - 1) * PAGE_SIZE,
+          });
+          if (current) {
+            setMods(results);
+            setTotalHits(total);
+          }
         } else {
-          setMods((prev) => [...prev, ...results]);
+          const results = await getBrowseContent(source, contentType);
+          if (current) {
+            setMods(results);
+            setTotalHits(results.length);
+          }
         }
-
-        offsetRef.current = offset + results.length;
-        setHasMore(offsetRef.current < total);
-      } catch (e: unknown) {
-        setError(formatError(e) || 'Failed to load content');
-        if (reset) setMods([]);
+      } catch (failure) {
+        if (current) setError(formatError(failure));
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
-        loadingRef.current = false;
+        if (current) setLoading(false);
       }
-    },
-    [fetchPage],
-  );
-
-  const loadModsAt = useCallback(
-    async (targetOffset: number) => {
-      setLoading(true);
-      setError('');
-      try {
-        const [results, total] = await fetchPage(targetOffset);
-        setMods(results);
-        setTotalHits(total);
-        setHasMore(targetOffset + results.length < total);
-      } catch (e: unknown) {
-        setError(formatError(e) || 'Failed');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [fetchPage],
-  );
-
-  // Reset and reload when filters change
-  useEffect(() => {
-    loadMods(true);
-  }, [loadMods]);
-
-  // IntersectionObserver for infinite scroll
-  useEffect(() => {
-    if (!sentinelRef.current) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && hasMore && !loading && !loadingMore) {
-          loadMods(false);
-        }
-      },
-      { rootMargin: '200px' },
-    );
-    observer.observe(sentinelRef.current);
-    return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, loadMods]);
-
-  const handleInstall = async (mod: ModResult) => {
-    if (!activeInstance) {
-      addToast({ type: 'warning', title: t('marketplace.noInstance'), message: t('marketplace.noInstanceDesc') });
-      return;
-    }
-    setInstalling(mod.slug);
-    try {
-      if (source === 'curseforge') {
-        const modId = parseInt(mod.slug, 10);
-        const files = await api.getCfModFiles(modId);
-        if (files.length === 0) {
-          addToast({ type: 'error', title: t('marketplace.noFiles'), message: t('marketplace.noFilesDesc', { title: mod.title }) });
-          setInstalling(null);
-          return;
-        }
-        const latest = files[0];
-        await api.downloadCfMod(
-          latest.url,
-          latest.filename,
-          activeInstance.id,
-          contentType,
-          undefined,
-          mod.slug,
-          undefined,
-        );
-        addToast({ type: 'success', title: t('marketplace.installed'), message: `${mod.title}` });
-      } else {
-        const versions = await api.getModVersions(
-          mod.slug,
-          gameVersion || activeInstance.version_id,
-          loader || activeInstance.loader_type || 'fabric',
-        );
-        if (versions.length === 0) {
-          addToast({ type: 'error', title: t('marketplace.notCompatible'), message: t('marketplace.notCompatibleDesc', { title: mod.title }) });
-          setInstalling(null);
-          return;
-        }
-        const latest = versions[0];
-        const primaryFile =
-          latest.files.find((f) => !f.filename.includes('sources') && !f.filename.includes('javadoc')) ||
-          latest.files[0];
-
-        await api.installContent(
-          primaryFile.url,
-          primaryFile.filename,
-          activeInstance.id,
-          contentType,
-          primaryFile.hashes.sha1 || undefined,
-          mod.slug,
-          latest.id,
-        );
-        addToast({ type: 'success', title: t('marketplace.installed'), message: `${mod.title} ${latest.version_number}` });
-      }
-    } catch (e: unknown) {
-      addToast({ type: 'error', title: t('marketplace.installFailed'), message: formatError(e) });
-    } finally {
-      setInstalling(null);
-    }
-  };
+    }, 220);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [contentType, source, isSearch, effectiveQuery, selectedTags, gameVersion, loader, sortBy, page, retry]);
 
   return (
-    <div className={styles.view}>
-      {!activeInstance && instances.length === 0 && (
+    <div className={styles.view} aria-busy={loading}>
+      {!instState.loading && instState.instances.length === 0 && (
         <div className={styles.warning}>
           <span className={styles.warning__icon}>
             <Icon name="warning" size={14} />
@@ -248,10 +122,15 @@ export default function ResultsView({
         </div>
       )}
 
-      {error && <div className={styles.error}>{error}</div>}
-
       {loading ? (
         <SkeletonGrid />
+      ) : error ? (
+        <div className={styles.error} role="alert">
+          <p>{error}</p>
+          <Button variant="secondary" size="sm" onClick={() => setRetry((attempt) => attempt + 1)}>
+            {t('common.retry')}
+          </Button>
+        </div>
       ) : mods.length === 0 ? (
         <div className={styles.emptyState}>
           <div className={styles.emptyState__icon}>
@@ -274,32 +153,17 @@ export default function ResultsView({
                 key={mod.slug}
                 content={contentFromModResult(mod)}
                 variant={viewMode === 'grid' ? 'gallery' : 'list'}
-                onInstall={activeInstance ? () => handleInstall(mod) : undefined}
+                onInstall={instState.instances.length > 0 ? () => onNavigate(mod.slug) : undefined}
                 onNavigate={onNavigate}
-                installing={installing === mod.slug}
               />
             ))}
           </div>
 
-          {/* Infinite scroll sentinel */}
-          <div ref={sentinelRef} style={{ height: 1, marginTop: 8 }} />
-
-          {loadingMore && (
-            <div style={{ padding: '1em 0', display: 'flex', justifyContent: 'center' }}>
-              <SkeletonGrid />
-            </div>
-          )}
-
-          {totalHits > PAGE_SIZE && !loading && (
+          {isSearch && totalHits > PAGE_SIZE && (
             <Pagination
               current={page}
               total={Math.max(1, Math.ceil(totalHits / PAGE_SIZE))}
-              onPage={(p) => {
-                setPage(p);
-                const newOffset = (p - 1) * PAGE_SIZE;
-                offsetRef.current = newOffset;
-                loadModsAt(newOffset);
-              }}
+              onPage={onPage}
             />
           )}
         </>

@@ -391,7 +391,7 @@ pub async fn search_mods(
         _ => 1u8,
     };
     url.push_str(&format!("&sortField={}&sortOrder=desc&pageSize={}&index={}",
-        sort_field, limit.min(50), offset / limit.min(50)));
+        sort_field, limit.clamp(1, 50), offset));
 
     tracing::debug!("CurseForge search: {}", url);
 

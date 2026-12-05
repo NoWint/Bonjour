@@ -24,7 +24,6 @@ export type MarketplaceAction =
   | { type: 'SET_SOURCE'; payload: DataSource }
   | { type: 'SET_SEARCH'; payload: string }
   | { type: 'TOGGLE_TAG'; payload: string }
-  | { type: 'CLEAR_TAGS' }
   | { type: 'SET_VERSION'; payload: string }
   | { type: 'SET_LOADER'; payload: string }
   | { type: 'SET_SORT'; payload: string }
@@ -110,15 +109,13 @@ export function marketplaceReducer(state: MarketplaceState, action: MarketplaceA
     case 'SET_SOURCE':
       return { ...state, source: action.payload, page: 1 };
     case 'SET_SEARCH':
-      return { ...state, searchQuery: action.payload };
+      return { ...state, searchQuery: action.payload, page: 1, subView: 'results' };
     case 'TOGGLE_TAG': {
       const tags = state.selectedTags.includes(action.payload)
         ? state.selectedTags.filter((t) => t !== action.payload)
         : [...state.selectedTags, action.payload];
       return { ...state, selectedTags: tags, page: 1, subView: tags.length > 0 ? 'results' : state.subView };
     }
-    case 'CLEAR_TAGS':
-      return { ...state, selectedTags: [], page: 1 };
     case 'SET_VERSION':
       return { ...state, gameVersion: action.payload, page: 1, subView: action.payload ? 'results' : state.subView };
     case 'SET_LOADER':
@@ -132,7 +129,7 @@ export function marketplaceReducer(state: MarketplaceState, action: MarketplaceA
     case 'CLEAR_FILTERS':
       return { ...INITIAL_STATE, activeTab: state.activeTab, source: state.source, viewMode: state.viewMode };
     case 'SEARCH_TRIGGERED':
-      return { ...state, page: 1, selectedTags: [], subView: 'results' };
+      return { ...state, page: 1, subView: 'results' };
     default:
       return state;
   }

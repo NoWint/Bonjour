@@ -11,7 +11,6 @@ export { ContentCard, contentFromModResult } from './ContentCard';
 export type { ContentCardData } from './ContentCard';
 export { InstallButton } from './InstallButton';
 export { StatBadge } from './StatBadge';
-export { InstanceSelect } from './InstanceSelect';
 export { CollectionButton } from './CollectionButton';
 export { CrashModal } from './CrashModal';
 export { ConflictWarning } from './ConflictWarning';

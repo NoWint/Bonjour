@@ -1,7 +1,5 @@
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useInstances } from '../../../shared/stores/instanceStore';
+import { useSearchParams } from 'react-router-dom';
 import { useI18n } from '../../../shared/i18n';
-import { SectionHeader } from '../components/layout';
 import { Icon } from '../components/ui/Icon';
 import ContentBrowser from '../components/marketplace/ContentBrowser';
 import CollectionsView from '../components/marketplace/CollectionsView';
@@ -13,12 +11,8 @@ type MarketTab = 'mod' | 'resourcepack' | 'shader' | 'world' | 'collections';
 
 export default function MarketplacePage() {
   const { t } = useI18n();
-  const navigate = useNavigate();
-  const { state: instanceState } = useInstances();
   const [searchParams, setSearchParams] = useSearchParams();
   const modQuery = searchParams.get('q') ?? '';
-
-  const hasInstances = instanceState.instances.length > 0;
 
   const sidebarItems: { id: MarketTab; label: string; icon: string }[] = [
     { id: 'mod', label: t('versions.tabMod'), icon: 'puzzle' },
@@ -29,8 +23,6 @@ export default function MarketplacePage() {
   ];
 
   const activeTab = sidebarItems.find(({ id }) => id === searchParams.get('tab'))?.id ?? 'mod';
-  const isContentTab = activeTab !== 'collections';
-
   return (
     <div className={styles.marketplace}>
       <aside className={styles.sidebar}>
@@ -50,19 +42,10 @@ export default function MarketplacePage() {
       </aside>
 
       <div className={styles.content}>
-        {isContentTab && !hasInstances && (
-          <div className={styles.emptyHint}>
-            <SectionHeader title={t('marketplace.title').toUpperCase()} subtitle={t('marketplace.needInstance')} />
-            <button className={styles.emptyHint__btn} onClick={() => navigate('/instances/new')}>
-              + {t('home.newInstance')}
-            </button>
-          </div>
-        )}
-
-        {activeTab === 'mod' && hasInstances && <ContentBrowser key={modQuery} contentType="mod" initialQuery={modQuery} />}
-        {activeTab === 'resourcepack' && hasInstances && <ContentBrowser contentType="resourcepack" />}
-        {activeTab === 'shader' && hasInstances && <ContentBrowser contentType="shader" />}
-        {activeTab === 'world' && hasInstances && <ContentBrowser contentType="datapack" />}
+        {activeTab === 'mod' && <ContentBrowser key={modQuery} contentType="mod" initialQuery={modQuery} />}
+        {activeTab === 'resourcepack' && <ContentBrowser contentType="resourcepack" />}
+        {activeTab === 'shader' && <ContentBrowser contentType="shader" />}
+        {activeTab === 'world' && <ContentBrowser contentType="datapack" />}
 
         {activeTab === 'collections' && <CollectionsView showHeader />}
       </div>

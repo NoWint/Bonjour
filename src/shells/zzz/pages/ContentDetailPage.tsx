@@ -8,11 +8,10 @@ import { api, type ModProjectFull, type ModVersion, type ModResult } from '../..
 import { useInstances } from '../../../shared/stores/instanceStore';
 import { useToast } from '../../../shared/stores/toastStore';
 import { useI18n } from '../../../shared/i18n';
-import { Button, Badge, StatBadge, StatusDot, Tabs } from '../components/ui';
+import { Button, Badge, Select, StatBadge, StatusDot, Tabs } from '../components/ui';
 import { Icon } from '../components/ui/Icon';
 import { InstallButton } from '../components/ui/InstallButton';
 import { CollectionButton } from '../components/ui/CollectionButton';
-import { InstanceSelect } from '../components/ui/InstanceSelect';
 import { SectionHeader, Ticker } from '../components/layout';
 import { CardSkeleton } from '../components/ui/Skeleton';
 import styles from './ContentDetailPage.module.css';
@@ -110,10 +109,11 @@ export default function ContentDetailPage() {
   const instances = instState.instances;
 
   useEffect(() => {
-    if (instances.length > 0 && !selectedInstance) {
-      setSelectedInstance(instances[0].id);
+    if (instances.some((instance) => instance.id === selectedInstance)) return;
+    if (!instState.loading) {
+      setSelectedInstance(instances.length === 1 ? instances[0].id : '');
     }
-  }, [instances, selectedInstance]);
+  }, [instances, instState.loading, selectedInstance]);
 
   useEffect(() => {
     if (!parsed) {
@@ -431,12 +431,26 @@ export default function ContentDetailPage() {
               categories={project.categories}
               size="md"
             />
-            <InstanceSelect value={selectedInstance} onChange={setSelectedInstance} instances={instances} />
+            <Select
+              aria-label={t('instanceSelect.placeholder')}
+              value={activeInstance?.id ?? ''}
+              disabled={instances.length === 0}
+              onChange={(event) => setSelectedInstance(event.target.value)}
+              options={[
+                { value: '', label: t('instanceSelect.placeholder') },
+                ...instances.map((instance) => ({
+                  value: instance.id,
+                  label: [instance.name, instance.version_id, instance.loader_type].filter(Boolean).join(' / '),
+                })),
+              ]}
+            />
           </div>
           <InstallButton
             contentSlug={project.slug}
             contentTitle={project.title}
-            instanceId={selectedInstance}
+            instanceId={activeInstance?.id ?? ''}
+            gameVersion={activeInstance?.version_id}
+            loader={parsed.type === 'mod' ? activeInstance?.loader_type ?? undefined : undefined}
             contentType={parsed.type}
             source={parsed.source as 'modrinth' | 'curseforge'}
             size="md"

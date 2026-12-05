@@ -52,8 +52,8 @@ export default function ContentBrowser({ contentType, initialQuery = '', showSub
     dispatch({ type: 'TOGGLE_TAG', payload: tag });
   }, []);
 
-  const handleClearTags = useCallback(() => {
-    dispatch({ type: 'CLEAR_TAGS' });
+  const handleClearFilters = useCallback(() => {
+    dispatch({ type: 'CLEAR_FILTERS' });
   }, []);
 
   const handleVersionChange = useCallback((version: string) => {
@@ -98,7 +98,7 @@ export default function ContentBrowser({ contentType, initialQuery = '', showSub
         onSearchChange={handleSearchChange}
         onSearchSubmit={handleSearchSubmit}
         onTagToggle={handleTagToggle}
-        onClearTags={handleClearTags}
+        onClearFilters={handleClearFilters}
         onVersionChange={handleVersionChange}
         onLoaderChange={handleLoaderChange}
         onSortChange={handleSortChange}
@@ -125,6 +125,8 @@ export default function ContentBrowser({ contentType, initialQuery = '', showSub
           loader={state.loader}
           sortBy={state.sortBy}
           viewMode={state.viewMode}
+          page={state.page}
+          onPage={(page) => dispatch({ type: 'SET_PAGE', payload: page })}
           onNavigate={handleNavigate}
         />
       )}

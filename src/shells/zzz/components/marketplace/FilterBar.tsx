@@ -16,7 +16,7 @@ interface FilterBarProps {
   onSearchChange: (query: string) => void;
   onSearchSubmit: () => void;
   onTagToggle: (tag: string) => void;
-  onClearTags: () => void;
+  onClearFilters: () => void;
   onVersionChange: (version: string) => void;
   onLoaderChange: (loader: string) => void;
   onSortChange: (sort: string) => void;
@@ -34,14 +34,14 @@ export default function FilterBar({
   onSearchChange,
   onSearchSubmit,
   onTagToggle,
-  onClearTags,
+  onClearFilters,
   onVersionChange,
   onLoaderChange,
   onSortChange,
 }: FilterBarProps) {
   const { t } = useI18n();
   const tags = TAGS_BY_TYPE[contentType] || [];
-  const hasActiveFilters = !!(searchQuery || selectedTags.length > 0 || gameVersion || loader);
+  const hasActiveFilters = !!(searchQuery || selectedTags.length > 0 || gameVersion || loader || sortBy !== 'relevance');
 
   return (
     <div className={styles.wrapper}>
@@ -51,7 +51,9 @@ export default function FilterBar({
             placeholder={t('marketplace.searchPlaceholder', { type: contentType })}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && onSearchSubmit()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) onSearchSubmit();
+            }}
           />
         </div>
         <div className={styles.sourceToggle}>
@@ -81,7 +83,7 @@ export default function FilterBar({
           </button>
         ))}
         {hasActiveFilters && (
-          <button className={styles.tag} onClick={onClearTags}>
+          <button className={styles.tag} onClick={onClearFilters}>
             <Icon name="cross" size={12} /> {t('marketplace.clearFilters')}
           </button>
         )}

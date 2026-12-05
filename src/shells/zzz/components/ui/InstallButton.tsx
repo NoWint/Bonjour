@@ -61,17 +61,20 @@ export function InstallButton({
         source === 'curseforge'
           ? await api.getCfModVersions(parseInt(contentSlug, 10))
           : await api.getModVersions(contentSlug, gameVersion, loader || undefined);
-      if (versions.length === 0) {
+      const latest = versions.find((version) =>
+        (!gameVersion || version.game_versions.includes(gameVersion)) &&
+        (!loader || version.loaders.includes(loader)) &&
+        version.files.length > 0,
+      );
+      if (!latest) {
         addToast({
           type: 'error',
           title: 'No compatible version',
           message: `${contentTitle} has no version for your config.`,
         });
-        setInstalling(false);
         return;
       }
 
-      const latest = versions[0];
       const primaryFile =
         latest.files.find((f) => !f.filename.includes('sources') && !f.filename.includes('javadoc')) || latest.files[0];
 
@@ -147,7 +150,7 @@ export function InstallButton({
   };
 
   return (
-    <Button variant="secondary-highlight" size={size} disabled={installing} onClick={handleInstall}>
+    <Button variant="secondary-highlight" size={size} disabled={!instanceId || installing} onClick={handleInstall}>
       {installing ? '...' : 'Install'}
     </Button>
   );
