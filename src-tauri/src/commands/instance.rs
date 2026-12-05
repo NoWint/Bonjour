@@ -8,7 +8,7 @@ use crate::platform::paths;
 use crate::security::sanitizer;
 use crate::version;
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceGroup {
@@ -242,8 +242,42 @@ pub async fn get_default_game_dir() -> Result<String, LauncherError> {
 }
 
 #[tauri::command]
-pub async fn list_instances() -> Result<Vec<instance::manager::GameInstance>, LauncherError> {
-    instance::manager::list_instances()
+pub async fn list_instances(app: tauri::AppHandle) -> Result<Vec<instance::manager::GameInstance>, LauncherError> {
+    tokio::task::spawn_blocking(move || {
+        let mut instances = instance::manager::list_instances()?;
+        for instance in &mut instances {
+            set_icon_asset(&app, instance);
+        }
+        Ok(instances)
+    })
+    .await?
+}
+
+fn set_icon_asset(app: &tauri::AppHandle, instance: &mut instance::manager::GameInstance) {
+    instance.icon = None;
+    let Ok(id) = sanitizer::sanitize_filename(&instance.id) else {
+        return;
+    };
+    let instances_dir = paths::get_game_dir().join("instances");
+    let instance_dir = instances_dir.join(id);
+    if ![&instances_dir, &instance_dir]
+        .iter()
+        .all(|directory| std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()))
+    {
+        return;
+    }
+    let path = instance_dir.join("icon.png");
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return;
+    };
+    if !metadata.is_file() || metadata.len() > 5 * 1024 * 1024 {
+        return;
+    }
+    if let Err(error) = app.asset_protocol_scope().allow_file(&path) {
+        tracing::warn!(%error, instance_id = %instance.id, "Could not expose instance icon");
+        return;
+    }
+    instance.icon = Some(path.to_string_lossy().into_owned());
 }
 
 #[tauri::command]
@@ -268,8 +302,15 @@ pub async fn update_instance(instance: instance::manager::GameInstance) -> Resul
 }
 
 #[tauri::command]
-pub async fn get_instance(id: String) -> Result<Option<instance::manager::GameInstance>, LauncherError> {
-    instance::manager::get_instance(&id)
+pub async fn get_instance(app: tauri::AppHandle, id: String) -> Result<Option<instance::manager::GameInstance>, LauncherError> {
+    tokio::task::spawn_blocking(move || {
+        let mut instance = instance::manager::get_instance(&id)?;
+        if let Some(instance) = instance.as_mut() {
+            set_icon_asset(&app, instance);
+        }
+        Ok(instance)
+    })
+    .await?
 }
 
 #[tauri::command]

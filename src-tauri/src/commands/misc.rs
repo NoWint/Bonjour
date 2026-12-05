@@ -317,6 +317,10 @@ pub async fn list_screenshots(instance_id: String) -> Result<Vec<ScreenshotInfo>
 
 #[tauri::command]
 pub async fn set_instance_icon(instance_id: String, icon_path: String) -> Result<(), LauncherError> {
+    let instance_id = security::sanitizer::sanitize_filename(&instance_id)?;
+    if instance::manager::get_instance(&instance_id)?.is_none() {
+        return Err(LauncherError::InstanceNotReady(format!("Instance not found: {instance_id}")));
+    }
     let src = std::path::Path::new(&icon_path);
     if !src.exists() {
         return Err(LauncherError::VersionNotFound(format!("Icon file not found: {}", icon_path)));
@@ -330,12 +334,17 @@ pub async fn set_instance_icon(instance_id: String, icon_path: String) -> Result
         return Err(LauncherError::InvalidConfig("Icon file too large (max 5MB)".into()));
     }
 
-    let dest_dir = paths::get_instance_dir(&instance_id);
-    std::fs::create_dir_all(&dest_dir)?;
-    let dest = dest_dir.join("icon.png");
-
+    let instances_dir = paths::get_game_dir().join("instances");
+    let dest_dir = instances_dir.join(&instance_id);
+    for directory in [&instances_dir, &dest_dir] {
+        if !std::fs::symlink_metadata(directory)?.is_dir() {
+            return Err(LauncherError::InvalidConfig("Invalid instance icon directory".into()));
+        }
+    }
     let img_data = std::fs::read(src)?;
-    std::fs::write(&dest, &img_data)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&dest_dir)?;
+    std::io::Write::write_all(&mut temporary, &img_data)?;
+    temporary.persist(dest_dir.join("icon.png")).map_err(|error| error.error)?;
     Ok(())
 }
 

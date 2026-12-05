@@ -168,18 +168,27 @@ export default function InstanceDetailPage() {
   const instanceId = routeId || '';
 
   useEffect(() => {
+    let current = true;
     const load = async () => {
       setLoading(true);
+      setIconUrl(null);
       try {
         const inst = await api.getInstance(instanceId);
+        if (!current) return;
         setInstance(inst);
+        if (inst?.icon) setIconUrl(convertFileSrc(inst.icon));
       } catch {
-        const found = state.instances.find((i) => i.id === instanceId);
-        setInstance(found || null);
+        if (current) {
+          const found = state.instances.find((i) => i.id === instanceId);
+          setInstance(found || null);
+          if (found?.icon) setIconUrl(convertFileSrc(found.icon));
+        }
+      } finally {
+        if (current) setLoading(false);
       }
-      setLoading(false);
     };
     load();
+    return () => { current = false; };
   }, [instanceId]);
 
   useEffect(() => {
@@ -187,8 +196,6 @@ export default function InstanceDetailPage() {
       api
         .getGameDir()
         .then((gameDir) => {
-          const iconPath = `${gameDir}/instances/${instanceId}/icon.png`;
-          setIconUrl(convertFileSrc(iconPath));
           setInstanceGameDir(`${gameDir}/instances/${instanceId}/.minecraft`);
         })
         .catch(() => {});
@@ -758,12 +765,15 @@ export default function InstanceDetailPage() {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'] }],
+        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] }],
       });
       if (selected && typeof selected === 'string') {
         setIconStatus('loading');
         await api.setInstanceIcon(instanceId, selected);
-        setIconUrl(convertFileSrc(selected));
+        const updated = await api.getInstance(instanceId);
+        if (!updated?.icon) throw new Error('Saved icon could not be loaded');
+        setIconUrl(`${convertFileSrc(updated.icon)}?revision=${Date.now()}`);
+        void reloadInstances();
         setIconStatus('success');
         addToast({ type: 'success', title: 'Icon Updated', message: 'Instance icon has been set' });
         setTimeout(() => setIconStatus('idle'), 2500);

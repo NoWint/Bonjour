@@ -102,7 +102,6 @@ export default function InstancesPage() {
   const [lanDiscovering, setLanDiscovering] = useState(false);
 
   const [gameDir, setGameDir] = useState<string>('');
-  const [iconUrls, setIconUrls] = useState<Record<string, string>>({});
   const [repairingIds, setRepairingIds] = useState<Set<string>>(new Set());
   const [repairResult, setRepairResult] = useState<RepairResult | null>(null);
   // HMCL-style: 当前选中实例（RadioButton 选择）
@@ -123,15 +122,6 @@ export default function InstancesPage() {
       .then(setGameDir)
       .catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (!gameDir || instances.length === 0) return;
-    const urls: Record<string, string> = {};
-    instances.forEach((inst) => {
-      urls[inst.id] = convertFileSrc(`${gameDir}/instances/${inst.id}/icon.png`);
-    });
-    setIconUrls(urls);
-  }, [gameDir, instances]);
 
   useEffect(() => {
     const checkAll = async () => {
@@ -435,13 +425,14 @@ export default function InstancesPage() {
 
               <div className={styles.hero__content}>
                 <div className={`${styles.hero__icon} ${styles[`hero__icon--${loaderClass}`]}`}>
-                  {iconUrls[heroInstance.id] ? (
+                  {heroInstance.icon && !failedIcons.has(heroInstance.id) ? (
                     <img
-                      src={iconUrls[heroInstance.id]}
+                      src={convertFileSrc(heroInstance.icon)}
                       alt={heroInstance.name}
                       className={styles.hero__iconImg}
                       loading="lazy"
                       decoding="async"
+                      onError={() => setFailedIcons((previous) => new Set(previous).add(heroInstance.id))}
                     />
                   ) : (
                     <span className={styles.hero__iconChar}>{heroInstance.name.charAt(0).toUpperCase()}</span>
@@ -589,9 +580,9 @@ export default function InstancesPage() {
                       }}
                     />
                     <div className={`${styles.instanceRow__icon} ${styles[`instanceRow__icon--${ldrClass}`]}`}>
-                      {iconUrls[inst.id] && !failedIcons.has(inst.id) ? (
+                      {inst.icon && !failedIcons.has(inst.id) ? (
                         <img
-                          src={iconUrls[inst.id]}
+                          src={convertFileSrc(inst.icon)}
                           alt={inst.name}
                           className={styles.instanceRow__iconImg}
                           loading="lazy"
